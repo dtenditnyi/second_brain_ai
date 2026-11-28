@@ -42,3 +42,6 @@ SECURE_SSL_REDIRECT = False
 SESSION_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False
 SECURE_HSTS_SECONDS = 0
+
+# Local development: registration form available.
+REGISTRATION_OPEN = os.environ.get('REGISTRATION_OPEN', 'True') == 'True'

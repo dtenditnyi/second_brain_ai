@@ -39,9 +39,9 @@
                 <li>
                     <a href="{% url 'login' %}" class="flex items-center gap-3 min-h-11 px-4 py-2.5 rounded-lg text-fg bg-surface hover:bg-surface/80"><span aria-hidden="true">🔑</span> Sign In</a>
                 </li>
-                <li>
+                {% if registration_open %}<li>
                     <a href="{% url 'register' %}" class="flex items-center gap-3 min-h-11 px-4 py-2.5 rounded-lg text-accent border border-accent/30 mt-2 hover:bg-accent/10"><span aria-hidden="true">📝</span> Create Account</a>
-                </li>
+                </li>{% endif %}
             {% endif %}
         </ul>
     </nav>
@@ -64,7 +64,7 @@
     </div>
 
     <!-- Fetch sidebar progress asynchronously so navigation renders immediately. -->
-    <script>
+    <script nonce="{{ csp_nonce }}">
         document.addEventListener('DOMContentLoaded', async () => {
             try {
                 const response = await fetch('/api/sidebar-stats/');

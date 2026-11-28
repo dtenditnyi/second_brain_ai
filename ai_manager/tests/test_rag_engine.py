@@ -330,7 +330,8 @@ def test_ollama_url_from_settings_with_localhost_default(settings):
     assert rag_engine.ollama_url() == "http://localhost:11434"
     import pathlib
     src = (pathlib.Path(rag_engine.__file__).resolve().parent.parent / "ai_manager" / "settings.py").read_text(encoding="utf-8")
-    assert "OLLAMA_HOST = os.getenv('OLLAMA_HOST') or 'http://localhost:11434'" in src
+    assert "OLLAMA_HOST = normalize_ollama_url(os.getenv('OLLAMA_HOST'))" in src     # B-73
+    assert "or 'http://localhost:11434'" in src
 
 
 def test_no_hardcoded_lan_ip_in_code():

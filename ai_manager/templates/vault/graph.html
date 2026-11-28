@@ -28,7 +28,7 @@
     </details>
 </main>
 <script src="{% static 'js/graph.js' %}"></script>
-<script>
+<script nonce="{{ csp_nonce }}">
 (function () {
     const box = document.getElementById('graph-box');
     const focus = box.dataset.focus;

@@ -40,3 +40,8 @@ SECURE_HSTS_SECONDS = 0
 
 # live_server + in-memory SQLite: one request at a time (tests/serial_middleware.py).
 MIDDLEWARE = ['tests.serial_middleware.SerialRequestsMiddleware', *MIDDLEWARE]  # noqa: F405
+
+# tests/vault_helpers.py uses local bare repositories as the "GitHub" remote.
+VAULT_GIT_PROTOCOLS = 'https:file'
+# The registration tests exercise the open form; test_security_hardening covers the closed default.
+REGISTRATION_OPEN = True

@@ -23,7 +23,9 @@ def auth_env(token, repo_url):
     The header is scoped to the repository's host (http.<https://host/>.extraHeader),
     so git never sends it to another server (e.g. a submodule elsewhere).
     """
-    env = {"GIT_TERMINAL_PROMPT": "0"}
+    from django.conf import settings
+    # Security review S-1: git refuses file://, local paths, ext::, ssh … even if a bad URL got stored.
+    env = {"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": getattr(settings, "VAULT_GIT_PROTOCOLS", "https")}
     if token and repo_url.startswith("https://"):
         basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
         host = urlsplit(repo_url).netloc.rsplit("@", 1)[-1]
@@ -33,6 +35,21 @@ def auth_env(token, repo_url):
             "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
         })
     return env
+
+
+def validate_repo_url(url):
+    """'' or a plain https://host/path URL (no credentials, spaces or control characters); else ValueError.
+
+    Security review S-1: a stored ``file:///…/user_1`` let any account clone another user's vault.
+    """
+    url = (url or "").strip()
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    if (parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or len(parts.path) < 2
+            or any(ch.isspace() or ord(ch) < 32 for ch in url)):
+        raise ValueError("Repository URL must look like https://github.com/<user>/<repo>.git")
+    return url
 
 
 def _strip_credentials(local_dir, repo_url):

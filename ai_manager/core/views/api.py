@@ -93,6 +93,14 @@ def api_save_settings(request):
         if len(email) > User._meta.get_field('email').max_length:
             return JsonResponse({'status': 'error', 'msg': 'Email is too long.'}, status=400)
 
+        # Security review S-1: only https:// vault remotes (validated before anything is saved).
+        repo_url = data.get('github_repo_url')
+        if repo_url is not None:
+            from ..git_sync import validate_repo_url
+            try:
+                repo_url = validate_repo_url(str(repo_url))
+            except ValueError as exc:
+                return JsonResponse({'status': 'error', 'msg': str(exc)}, status=400)
         tasks_path = data.get('tasks_note_path')
         if tasks_path is not None:
             if not isinstance(tasks_path, str) or len(tasks_path) > 300:
@@ -150,7 +158,8 @@ def api_save_settings(request):
         except (TypeError, ValueError):
             temperature = 0.7
         settings.temperature = max(0.0, min(1.0, temperature))
-        settings.github_repo_url = str(field('github_repo_url', settings.github_repo_url)).strip()
+        if repo_url is not None:
+            settings.github_repo_url = repo_url
         if tasks_path is not None and tasks_path != settings.tasks_note_path:
             settings.tasks_note_path = tasks_path
             settings.tasks_last_sync = None          # re-read the (other) note on next visit

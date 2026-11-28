@@ -5,6 +5,7 @@ from collections import Counter
 from django.conf import settings as django_settings
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
+from django.views.decorators.csp import csp_override
 from django.utils.timezone import make_aware
 
 from ..models import ApiToken, Task, ChatMessage, get_user_settings
@@ -13,6 +14,10 @@ from .. import ai_models, ai_providers
 from .. import tasks_service
 from .utils import get_user_config
 
+# Security review S-4: pages that render AI answers load images only from this site.
+ai_page_csp = csp_override(django_settings.SECURE_CSP_AI_PAGES)
+
+@ai_page_csp
 @login_required(login_url='login')
 def home_view(request):
     # Build the dashboard from the current user's tasks, note files, and preferences.
@@ -86,6 +91,7 @@ def _dashboard(user, tasks):
         pass
     return data
 
+@ai_page_csp
 @login_required(login_url='login')
 def ai_chat_view(request):
     # Assemble all vault filenames for the context picker and the latest chat turns.
