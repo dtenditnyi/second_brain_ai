@@ -49,7 +49,8 @@ def validate_repo_url(url):
     if (parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or len(parts.path) < 2
             or any(ch.isspace() or ord(ch) < 32 for ch in url)):
         raise ValueError("Repository URL must look like https://github.com/<user>/<repo>.git")
-    return url
+    # auth_env matches "https://" literally: lower-case scheme and host so the token is attached.
+    return parts._replace(scheme="https", netloc=parts.netloc.lower()).geturl()
 
 
 def _strip_credentials(local_dir, repo_url):
