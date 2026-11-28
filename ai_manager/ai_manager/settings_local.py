@@ -43,5 +43,5 @@ SESSION_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False
 SECURE_HSTS_SECONDS = 0
 
-# Local development: registration form available.
-REGISTRATION_OPEN = os.environ.get('REGISTRATION_OPEN', 'True') == 'True'
+# Closed here too: start.ps1 -Tunnel publishes this server to the internet (review round 1).
+REGISTRATION_OPEN = os.environ.get('REGISTRATION_OPEN', 'False') == 'True'
