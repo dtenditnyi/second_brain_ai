@@ -171,11 +171,12 @@ class AgentBatch(models.Model):
 class ApiToken(models.Model):
     """Personal REST API token (Round 4 / G-API1). Only the SHA-256 hash is stored.
 
-    Rights (Link2Note contract): scopes read / write / delete / ai; ``write_paths`` and
+    Rights (Link2Note contract): scopes read / write / delete / ai; ``claude`` = the MCP connector
+    for claude.ai (``/mcp`` only, see docs/CLAUDE_CONNECTOR.md); ``write_paths`` and
     ``delete_paths`` limit write/delete to these folders or notes (whole path segments);
     an empty list means the whole vault.
     """
-    SCOPES = ('read', 'write', 'delete', 'ai')
+    SCOPES = ('read', 'write', 'delete', 'ai', 'claude')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='api_tokens')
     name = models.CharField(max_length=60)
     prefix = models.CharField(max_length=12)
@@ -266,6 +267,21 @@ class ApiCallLog(models.Model):
     status = models.IntegerField()
     duration_ms = models.IntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+
+class McpCallLog(models.Model):
+    """One MCP tool call from Claude (who, tool, note, result) — shown on /mcp-log/. No note contents."""
+    token = models.ForeignKey(ApiToken, on_delete=models.SET_NULL, null=True, related_name='mcp_calls')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='mcp_calls')
+    tool = models.CharField(max_length=40)
+    note = models.CharField(max_length=300, blank=True, default='')
+    ok = models.BooleanField(default=True)
+    detail = models.CharField(max_length=300, blank=True, default='')
+    duration_ms = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-id']
 
 
 class ChatMessage(models.Model):
