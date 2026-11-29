@@ -92,9 +92,9 @@ Path в cloudflared — регулярное выражение: просто `m
 ## 4. WAF: на `/mcp` пускать только IP Anthropic
 
 Claude ходит к коннекторам с фиксированных адресов Anthropic. Возьмите **актуальный** список с официальной
-страницы Anthropic «IP addresses» (docs.anthropic.com → API → IP addresses, раздел *outbound* — исходящие адреса,
-с которых Anthropic обращается к вашим MCP-серверам). На момент моих знаний это `160.79.104.0/21`
-(IPv6 `2607:6bc0::/48`), но **сверьте** — список может меняться.
+страницы Anthropic «IP addresses» (https://platform.claude.com/docs/en/api/ip-addresses, раздел *Outbound* — исходящие адреса,
+с которых Anthropic обращается к вашим MCP-серверам). Сверено 29.11.2026: `160.79.104.0/21` и `153.61.208.0/20`
+(исходящих IPv6 на странице нет; `2607:6bc0::/48` — это входящие адреса API, для WAF не нужен). Список может меняться — сверяйте при проблемах.
 
 1. Cloudflare → ваш аккаунт → **Manage Account → Configurations → Lists → Create list**:
    имя `anthropic_mcp`, тип **IP**, добавьте диапазоны со страницы Anthropic.
