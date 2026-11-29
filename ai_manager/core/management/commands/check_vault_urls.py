@@ -24,9 +24,14 @@ class Command(BaseCommand):
         bad = []
         for row in UserSettings.objects.select_related("user").exclude(github_repo_url=""):
             try:
-                validate_repo_url(row.github_repo_url)
+                clean = validate_repo_url(row.github_repo_url)
             except ValueError:
                 bad.append(row)
+                continue
+            if clean != row.github_repo_url:      # e.g. HTTPS://GitHub.com/… saved before the fix: token not attached
+                self.stdout.write(f"NORMALISE: user={row.user.username} {row.github_repo_url!r} → {clean!r}")
+                if fix:
+                    UserSettings.objects.filter(pk=row.pk).update(github_repo_url=clean)
         if not bad:
             self.stdout.write("OK: every stored vault URL is an https:// remote.")
             return
@@ -47,5 +52,7 @@ class Command(BaseCommand):
                 self.stdout.write(f"  index: {type(error).__name__}")
             UserSettings.objects.filter(pk=row.pk).update(github_repo_url="", tasks_last_sync=None)
             self.stdout.write("  fixed: URL cleared, local clone and index deleted.")
-        if not fix:
+        if fix:
+            self.stdout.write("Restart the site so its workers drop cached indexes: docker compose restart web mcp")
+        else:
             self.stdout.write("Run with --fix to clean up. Also review whether these accounts should exist.")
