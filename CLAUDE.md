@@ -39,6 +39,14 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
   `views/security.py`, second login step in `views/auth.py`. Ctrl+K switcher `static/js/vault_nav.js`; graph `static/js/graph.js`.
 - Obsidian in the browser: compose service `obsidian` (profile, off by default); Access/2FA/Obsidian docs: `docs/DEPLOY.md` §13–14.
 
+## MCP connector + security review (night 2026-11-29)
+- `core/mcp_server.py` (SDK `mcp` 2.x `MCPServer`, stateless JSON Streamable HTTP at `/mcp`), served by a SEPARATE
+  uvicorn process `ai_manager/mcp_asgi.py` (compose service `mcp`, :8001, entrypoint role `mcp`). Token scope `claude`,
+  `BearerAuth` ASGI wrapper + per-tool re-auth from `ctx.headers`; writes only via notes_service/tasks_service.
+  Journal `McpCallLog` → `/claude-log/`. Guide: `docs/CLAUDE_CONNECTOR.md`. Tests: `tests/test_mcp_connector.py` (real uvicorn + `mcp.Client`).
+- Security: `docs/security/REVIEW.md` / `QUESTIONS.md`; CSP via Django `SECURE_CSP` (inline scripts need `nonce="{{ csp_nonce }}"`),
+  `REGISTRATION_OPEN`, login throttling, `VAULT_GIT_PROTOCOLS`, `manage.py check_vault_urls`.
+
 ## Commands (run from `ai_manager/`, Windows venv at `../venv`)
 - Local server on a SQLite **copy** of the DB (never the prod DB). On a fresh checkout create the copy first
   (only if missing): `cp db.sqlite3 audit_copy_db.sqlite3` (path override: env `AUDIT_SQLITE_PATH`). Default port 8000.

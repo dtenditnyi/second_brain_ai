@@ -164,7 +164,8 @@
       <!-- Round 4: personal tokens for the REST API (Telegram bot). Shown once; only the hash is stored. -->
       <section class="glass-card card p-5 sm:p-6" aria-labelledby="tokens-title">
         <h2 id="tokens-title" class="text-xl font-semibold text-fg mb-2 flex items-center gap-2"><span aria-hidden="true">🔑</span> API tokens</h2>
-        <p class="field-hint mb-4">For the Telegram bot and scripts: <code>Authorization: Bearer sb_…</code>, see <code>docs/API.md</code>. Empty folder lists = the whole vault.</p>
+        <p class="field-hint mb-4">For the Telegram bot and scripts: <code>Authorization: Bearer sb_…</code>, see <code>docs/API.md</code>. Empty folder lists = the whole vault.
+          Scope <code>claude</code> = the claude.ai connector (<code>/mcp</code> only, <code>docs/CLAUDE_CONNECTOR.md</code>) · <a href="{% url 'mcp_log' %}" class="text-accent underline">Claude log</a>.</p>
         <ul id="token-list" class="flex flex-col gap-2 mb-6">
           {% for t in api_tokens %}
           <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line p-3" data-token-id="{{ t.pk }}">

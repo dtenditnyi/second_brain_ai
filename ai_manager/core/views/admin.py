@@ -52,6 +52,12 @@ def api_admin_update_row(request):
                     max_length = UserSettings._meta.get_field(f).max_length
                     if not isinstance(value, str) or len(value) > max_length:
                         return JsonResponse({'status': 'error', 'msg': f'Invalid value for {f}.'}, status=400)
+                    if f == 'github_repo_url':                 # security review S-1 (round 1)
+                        from ..git_sync import validate_repo_url
+                        try:
+                            value = validate_repo_url(value)
+                        except ValueError as exc:
+                            return JsonResponse({'status': 'error', 'msg': str(exc)}, status=400)
                     if f == 'display_name':
                         value = value.strip()
                         if not value:

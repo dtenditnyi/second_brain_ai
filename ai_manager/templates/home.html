@@ -156,7 +156,7 @@
 <script src="{% static 'js/markdown.js' %}"></script>
 <script src="{% static 'js/tasks.js' %}"></script>
 <script src="{% static 'js/home.js' %}"></script>
-<script>
+<script nonce="{{ csp_nonce }}">
 document.addEventListener('DOMContentLoaded', function () {   // pwa.js (SBCapture) loads after this block
     const form = document.getElementById('quick-capture-form');
     const input = document.getElementById('quick-capture-input');

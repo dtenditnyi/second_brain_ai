@@ -4,7 +4,10 @@ from django.contrib.auth import login, logout
 from django.contrib.auth.forms import UserCreationForm, AuthenticationForm
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.http import HttpResponseRedirect
+import logging
 import time
+
+logger = logging.getLogger("core.auth")
 
 TWOFA_SESSION_KEY = "sb_2fa_pending"
 TWOFA_TTL = 300
@@ -15,8 +18,12 @@ TWOFA_USER_FAILS = 10           # wrong codes per account per 15 minutes
 # Parameters: request contains registration form data on POST.
 # Returns: a redirect after successful registration or the registration template.
 def register_view(request):
+    from django.conf import settings
+    from django.http import Http404
     if request.user.is_authenticated:
         return redirect('home')
+    if not getattr(settings, 'REGISTRATION_OPEN', False):     # security review S-2
+        raise Http404("Registration is closed.")
         
     error_message = None
     if request.method == 'POST':
@@ -32,6 +39,38 @@ def register_view(request):
         
     return render(request, 'registration/register.html', {'form': form, 'error': error_message})
 
+def client_ip(request):
+    """Visitor IP: Cloudflare's CF-Connecting-IP (the origin is reachable only through the tunnel), else REMOTE_ADDR."""
+    return (request.META.get('HTTP_CF_CONNECTING_IP') or request.META.get('REMOTE_ADDR') or '?').strip()[:64]
+
+
+def _login_fail_keys(request, username):
+    import unicodedata
+    # NFKC like Django's UsernameField: "ａｌｉｃｅ" logs in as "alice", so it must share alice's counter.
+    name = unicodedata.normalize('NFKC', str(username or '')[:300]).strip().casefold()[:150]
+    return (f"sb-login-ip:{client_ip(request)}", f"sb-login-user:{name}")
+
+
+def _login_blocked(request, username):
+    """Security review S-3: too many wrong passwords from this IP or for this account in the window."""
+    from django.conf import settings
+    from django.core.cache import cache
+    ip_key, user_key = _login_fail_keys(request, username)
+    return (cache.get(ip_key, 0) >= settings.LOGIN_FAILS_PER_IP
+            or cache.get(user_key, 0) >= settings.LOGIN_FAILS_PER_USER)
+
+
+def _login_failed(request, username):
+    from django.conf import settings
+    from django.core.cache import cache
+    for key in _login_fail_keys(request, username):
+        cache.add(key, 0, settings.LOGIN_FAIL_WINDOW)
+        try:
+            cache.incr(key)
+        except ValueError:                       # expired between add() and incr()
+            cache.set(key, 1, settings.LOGIN_FAIL_WINDOW)
+
+
 # Authenticate submitted credentials and create a Django login session on success.
 # Parameters: request contains credentials on POST or renders a blank login form on GET.
 # Returns: a redirect to the dashboard or the login template with validation errors.
@@ -41,8 +80,15 @@ def login_view(request):
         
     error_message = None
     if request.method == 'POST':
+        username = request.POST.get('username', '')
+        if _login_blocked(request, username):     # checked before the password: no guessing oracle
+            logger.warning("Login throttled: ip=%s user=%r", client_ip(request), username[:150])
+            return render(request, 'registration/login.html', {
+                'form': AuthenticationForm(), 'error': "Too many failed attempts. Try again in 15 minutes."}, status=429)
         form = AuthenticationForm(data=request.POST)
         if form.is_valid():
+            from django.core.cache import cache
+            cache.delete_many(_login_fail_keys(request, username))
             user = form.get_user()
             next_url = request.POST.get('next') or request.GET.get('next')
             # Round 5 (F7): with 2FA on, the password only opens the second step.
@@ -61,6 +107,7 @@ def login_view(request):
                 return HttpResponseRedirect(next_url)
             return redirect('home')
         else:
+            _login_failed(request, username)
             error_message = "Authentication failed. Invalid username or security credentials."
     else:
         form = AuthenticationForm()

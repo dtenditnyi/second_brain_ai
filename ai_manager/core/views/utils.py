@@ -27,3 +27,9 @@ def parse_json_body(request):
     except (ValueError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def registration_context(request):
+    """Template flag for the "create account" links (security review S-2)."""
+    from django.conf import settings
+    return {"registration_open": getattr(settings, "REGISTRATION_OPEN", False)}

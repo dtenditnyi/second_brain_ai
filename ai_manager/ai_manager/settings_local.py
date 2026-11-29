@@ -42,3 +42,6 @@ SECURE_SSL_REDIRECT = False
 SESSION_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False
 SECURE_HSTS_SECONDS = 0
+
+# Closed here too: start.ps1 -Tunnel publishes this server to the internet (review round 1).
+REGISTRATION_OPEN = os.environ.get('REGISTRATION_OPEN', 'False') == 'True'

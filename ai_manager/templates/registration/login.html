@@ -52,13 +52,15 @@
                 </button>
             </form>
 
-            <!-- Route new operators to account registration. -->
+            <!-- Route new operators to account registration (only when REGISTRATION_OPEN). -->
+            {% if registration_open %}
             <footer class="mt-8 text-center border-t border-white/5 pt-6">
                 <p class="text-sm text-gray-400">
                     New database operator? 
                     <a href="{% url 'register' %}" class="text-[#00F0FF] font-semibold underline-offset-2 hover:underline ml-1 inline-flex items-center min-h-11">Create an Identity</a>
                 </p>
             </footer>
+            {% endif %}
         </div>
     </main>
     <!-- Round 5 (F4): signed out → drop offline copies of notes (pwa.js, sb-clear-cache). -->

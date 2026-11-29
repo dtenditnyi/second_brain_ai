@@ -171,11 +171,12 @@ class AgentBatch(models.Model):
 class ApiToken(models.Model):
     """Personal REST API token (Round 4 / G-API1). Only the SHA-256 hash is stored.
 
-    Rights (Link2Note contract): scopes read / write / delete / ai; ``write_paths`` and
+    Rights (Link2Note contract): scopes read / write / delete / ai; ``claude`` = the MCP connector
+    for claude.ai (``/mcp`` only, see docs/CLAUDE_CONNECTOR.md); ``write_paths`` and
     ``delete_paths`` limit write/delete to these folders or notes (whole path segments);
     an empty list means the whole vault.
     """
-    SCOPES = ('read', 'write', 'delete', 'ai')
+    SCOPES = ('read', 'write', 'delete', 'ai', 'claude')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='api_tokens')
     name = models.CharField(max_length=60)
     prefix = models.CharField(max_length=12)
@@ -207,12 +208,14 @@ class ApiToken(models.Model):
     @classmethod
     def authenticate(cls, raw):
         import hashlib
+        import hmac
         from django.utils import timezone
         if not raw or not str(raw).startswith("sb_"):
             return None
-        token = cls.objects.select_related('user').filter(
-            token_hash=hashlib.sha256(str(raw).encode()).hexdigest(), revoked_at__isnull=True).first()
-        if token is None or (token.expires_at and token.expires_at <= timezone.now()) or not token.user.is_active:
+        digest = hashlib.sha256(str(raw).encode()).hexdigest()
+        token = cls.objects.select_related('user').filter(token_hash=digest, revoked_at__isnull=True).first()
+        # The lookup is by hash (timing reveals nothing about the secret); compare_digest makes it explicit.
+        if token is None or not hmac.compare_digest(token.token_hash, digest) or (token.expires_at and token.expires_at <= timezone.now()) or not token.user.is_active:
             return None
         return token
 
@@ -266,6 +269,21 @@ class ApiCallLog(models.Model):
     status = models.IntegerField()
     duration_ms = models.IntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+
+class McpCallLog(models.Model):
+    """One MCP tool call from Claude (who, tool, note, result) — shown on /claude-log/. No note contents."""
+    token = models.ForeignKey(ApiToken, on_delete=models.SET_NULL, null=True, related_name='mcp_calls')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='mcp_calls')
+    tool = models.CharField(max_length=40)
+    note = models.CharField(max_length=300, blank=True, default='')
+    ok = models.BooleanField(default=True)
+    detail = models.CharField(max_length=300, blank=True, default='')
+    duration_ms = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-id']
 
 
 class ChatMessage(models.Model):

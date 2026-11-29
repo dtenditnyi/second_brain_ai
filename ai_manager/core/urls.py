@@ -2,7 +2,7 @@
 from django.urls import path, re_path
 from . import views
 from . import api_v1
-from .views import agent_api, notes_api, pwa, security, tokens_api, vault_views
+from .views import agent_api, pages, notes_api, pwa, security, tokens_api, vault_views
 from .views.auth import login_2fa_view
 
 urlpatterns = [
@@ -18,6 +18,7 @@ urlpatterns = [
     path('notes/', views.notes_view, name='notes'),
     path('tasks/', views.tasks_view, name='tasks'),
     path('settings/', views.settings_view, name='settings'),
+    path('claude-log/', pages.mcp_log_view, name='mcp_log'),  # not /mcp…: tunnel/WAF rules for /mcp must not catch it
     
     # JSON APIs used by chat, settings, note rendering, and sidebar status widgets.
     path('api/send-message/', views.api_chat_message, name='api_send_message'),
