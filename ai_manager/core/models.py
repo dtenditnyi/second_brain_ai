@@ -208,12 +208,14 @@ class ApiToken(models.Model):
     @classmethod
     def authenticate(cls, raw):
         import hashlib
+        import hmac
         from django.utils import timezone
         if not raw or not str(raw).startswith("sb_"):
             return None
-        token = cls.objects.select_related('user').filter(
-            token_hash=hashlib.sha256(str(raw).encode()).hexdigest(), revoked_at__isnull=True).first()
-        if token is None or (token.expires_at and token.expires_at <= timezone.now()) or not token.user.is_active:
+        digest = hashlib.sha256(str(raw).encode()).hexdigest()
+        token = cls.objects.select_related('user').filter(token_hash=digest, revoked_at__isnull=True).first()
+        # The lookup is by hash (timing reveals nothing about the secret); compare_digest makes it explicit.
+        if token is None or not hmac.compare_digest(token.token_hash, digest) or (token.expires_at and token.expires_at <= timezone.now()) or not token.user.is_active:
             return None
         return token
 

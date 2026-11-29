@@ -176,3 +176,14 @@ websocket-client==1.9.0
 websockets==16.1.1
 wrapt==2.3.0
 yarl==1.24.5
+# MCP connector for claude.ai (core/mcp_server.py, compose service "mcp").
+mcp==2.3.0
+mcp-types==2.3.0
+httpx2==2.16.0
+httpcore2==2.16.0
+truststore==0.10.5
+sse-starlette==3.7.1
+starlette==1.10.0
+python-multipart==0.0.34
+PyJWT==2.15.1
+pywin32==312; sys_platform == "win32"

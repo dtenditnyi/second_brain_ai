@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+
+{% block title %}Second Brain - Claude log{% endblock %}
+{% block mobile_title %}Claude log{% endblock %}
+
+{% block content %}
+<!-- Every MCP tool call made by Claude (claude.ai connector) with this account's tokens. -->
+<main class="px-4 py-6 sm:p-8 lg:p-12 max-w-5xl mx-auto w-full">
+    <header class="mb-6">
+        <h1 class="text-2xl sm:text-3xl font-bold text-fg mb-2">Claude connector log</h1>
+        <p class="text-soft">Last 300 calls to <code>/mcp</code> (kept {{ keep_days }} days). Revoke a token in
+            <a href="{% url 'settings' %}" class="text-accent underline">Settings → API tokens</a>.</p>
+    </header>
+    {% if calls %}
+    <div class="glass-card rounded-xl overflow-x-auto">
+        <table class="w-full text-sm">
+            <thead class="text-left text-muted">
+                <tr><th class="p-3">Time (UTC)</th><th class="p-3">Token</th><th class="p-3">Tool</th><th class="p-3">Note</th><th class="p-3">Result</th><th class="p-3">ms</th></tr>
+            </thead>
+            <tbody>
+            {% for c in calls %}
+                <tr class="border-t border-line align-top">
+                    <td class="p-3 whitespace-nowrap">{{ c.created_at|date:"Y-m-d H:i:s" }}</td>
+                    <td class="p-3 whitespace-nowrap">{% if c.token %}{{ c.token.name }} <span class="text-muted">{{ c.token.prefix }}…</span>{% else %}<span class="text-muted">deleted</span>{% endif %}</td>
+                    <td class="p-3"><code>{{ c.tool }}</code></td>
+                    <td class="p-3 break-words">{{ c.note }}</td>
+                    <td class="p-3 break-words">{% if c.ok %}<span class="badge badge-success">ok</span>{% else %}<span class="badge badge-danger">error</span> {{ c.detail }}{% endif %}</td>
+                    <td class="p-3 text-muted">{{ c.duration_ms }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty-state glass-card rounded-xl p-8 text-center text-soft">No calls yet. See docs/CLAUDE_CONNECTOR.md to connect Claude.</div>
+    {% endif %}
+</main>
+{% endblock %}

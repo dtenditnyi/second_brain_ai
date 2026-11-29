@@ -2,6 +2,7 @@
 # Container entrypoint (Round 3 / G-B1).
 #   web        wait for Postgres → migrate → collectstatic → gunicorn
 #   scheduler  wait for Postgres → "manage.py <args> --loop TASKS_SYNC_INTERVAL" (one process)
+#   mcp        wait for Postgres → uvicorn MCP connector for claude.ai on :8001 (path /mcp)
 #   anything else is executed as is (e.g. "python manage.py createsuperuser")
 set -euo pipefail
 
@@ -41,6 +42,11 @@ case "$role" in
             --workers "${GUNICORN_WORKERS:-2}" \
             --timeout "${GUNICORN_TIMEOUT:-300}" \
             --access-logfile - --error-logfile -
+        ;;
+    mcp)
+        wait_for_db
+        # web runs the migrations; one worker: tools are sync and run in a thread pool (docs/CLAUDE_CONNECTOR.md)
+        exec uvicorn ai_manager.mcp_asgi:app --host 0.0.0.0 --port 8001 --workers 1             --no-server-header --timeout-graceful-shutdown 20
         ;;
     scheduler)
         shift

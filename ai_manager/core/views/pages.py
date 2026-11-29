@@ -214,3 +214,11 @@ def settings_view(request):
         'api_tokens': request.user.api_tokens.all(),
         'token_scopes': ApiToken.SCOPES,
     })
+
+@login_required(login_url='login')
+def mcp_log_view(request):
+    """Journal of Claude's MCP tool calls with the signed-in user's tokens (docs/CLAUDE_CONNECTOR.md)."""
+    from ..models import McpCallLog
+    calls = McpCallLog.objects.filter(user=request.user).select_related('token')[:300]
+    return render(request, 'mcp_log.html', {'config': get_user_config(request.user), 'calls': calls,
+                                            'keep_days': django_settings.MCP_LOG_KEEP_DAYS})

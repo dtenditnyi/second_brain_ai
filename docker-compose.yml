@@ -85,6 +85,25 @@ services:
       web:
         condition: service_healthy
 
+  # MCP connector for claude.ai (docs/CLAUDE_CONNECTOR.md): the tunnel sends https://<domain>/mcp
+  # to http://mcp:8001. Same image, volumes and vault writer (inter-process lock) as web.
+  # Not published on the host; only the tunnel (compose network) reaches it.
+  mcp:
+    <<: *app
+    command: ["mcp"]
+    healthcheck:
+      # 401 without a token = the app is up and the auth wrapper answers.
+      test: ["CMD", "python", "-c", "import http.client, sys; c = http.client.HTTPConnection('127.0.0.1', 8001, timeout=5); c.request('GET', '/mcp'); sys.exit(0 if c.getresponse().status == 401 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+
   # Round 5 (F6): the real Obsidian in a browser tab (linuxserver image, KasmVNC GUI on :3000).
   # OFF by default — start it explicitly:  docker compose --profile obsidian up -d obsidian
   # Nothing is published on the host: the tunnel reaches it as http://obsidian:3000 on the

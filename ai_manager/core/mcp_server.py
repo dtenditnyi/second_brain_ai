@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
 import anyio
 from django.conf import settings
@@ -84,7 +84,8 @@ class BearerAuth:
         header = headers.get(b"authorization", b"").decode("latin-1")
         token = await anyio.to_thread.run_sync(_db(token_from_header), header)
         if token is None:
-            logger.warning("MCP 401: ip=%s path=%s", client_ip(headers), scope.get("path"))
+            # A wrong token is worth a warning; no header at all = healthcheck or scanner.
+            (logger.warning if header else logger.debug)("MCP 401: ip=%s path=%s", client_ip(headers), scope.get("path"))
             body = json.dumps({"error": "unauthorized", "message": "Bearer token with the 'claude' scope required."})
             await send({"type": "http.response.start", "status": 401, "headers": [
                 (b"content-type", b"application/json"), (b"www-authenticate", b'Bearer realm="second-brain"')]})
@@ -229,7 +230,7 @@ def _limit(value, low, high):
 # --------------------------------------------------------------------------- read tools
 
 @mcp.tool(annotations=READ)
-def search_notes(query: str, ctx: Context, limit: int = 10) -> dict:
+def search_notes(query: str, ctx: Context, limit: int = 10) -> dict[str, Any]:
     """Search the vault: exact words in titles/text, plus notes similar in meaning (vector index).
     Returns paths for read_note."""
     query = " ".join(str(query or "").split())[:200]
@@ -254,7 +255,7 @@ def search_notes(query: str, ctx: Context, limit: int = 10) -> dict:
 
 
 @mcp.tool(annotations=READ)
-def read_note(path: str, ctx: Context) -> dict:
+def read_note(path: str, ctx: Context) -> dict[str, Any]:
     """Read one note (vault-relative path ending in .md). Returns its Markdown and sha (needed by update_note)."""
     def run(token):
         from . import notes_service
@@ -264,7 +265,7 @@ def read_note(path: str, ctx: Context) -> dict:
 
 
 @mcp.tool(annotations=READ)
-def list_notes(ctx: Context, folder: str = "", recent: bool = False, limit: int = 50) -> dict:
+def list_notes(ctx: Context, folder: str = "", recent: bool = False, limit: int = 50) -> dict[str, Any]:
     """List a folder ("" = vault root): its subfolders and notes. recent=true: the most recently
     modified notes (inside folder, if given)."""
     def run(token):
@@ -294,7 +295,7 @@ def list_notes(ctx: Context, folder: str = "", recent: bool = False, limit: int 
 # --------------------------------------------------------------------------- write tools
 
 @mcp.tool(annotations=WRITE)
-def create_note(title: str, ctx: Context, folder: str = "", content: str = "", tags: list[str] | None = None) -> dict:
+def create_note(title: str, ctx: Context, folder: str = "", content: str = "", tags: list[str] | None = None) -> dict[str, Any]:
     """Create a new note '<folder>/<title>.md' with the vault's standard frontmatter (tags must be
     from the allowed list). Fails if the note exists."""
     clean_title = " ".join(str(title or "").split())
@@ -311,7 +312,7 @@ def create_note(title: str, ctx: Context, folder: str = "", content: str = "", t
 
 
 @mcp.tool(annotations=WRITE)
-def append_to_note(path: str, text: str, ctx: Context) -> dict:
+def append_to_note(path: str, text: str, ctx: Context) -> dict[str, Any]:
     """Append text to the end of an existing note (safe with concurrent Obsidian edits)."""
     def run(token):
         from . import notes_service
@@ -324,7 +325,7 @@ def append_to_note(path: str, text: str, ctx: Context) -> dict:
 
 
 @mcp.tool(annotations=EDIT)
-def update_note(path: str, content: str, base_sha: str, ctx: Context) -> dict:
+def update_note(path: str, content: str, base_sha: str, ctx: Context) -> dict[str, Any]:
     """Replace a note's whole text. base_sha = the sha from read_note; if the note changed since
     (e.g. edited in Obsidian), nothing is written and you get a conflict — re-read and merge."""
     def run(token):
@@ -340,7 +341,7 @@ def update_note(path: str, content: str, base_sha: str, ctx: Context) -> dict:
 
 
 @mcp.tool(annotations=WRITE)
-def archive_note(path: str, ctx: Context, base_sha: str = "") -> dict:
+def archive_note(path: str, ctx: Context, base_sha: str = "") -> dict[str, Any]:
     """Move a note to '07 - Archives/<same path>' (there is no delete). Links to it are updated.
     Optional base_sha refuses the move if the note changed since you read it."""
     rel = _nfc(path)
@@ -364,7 +365,7 @@ def _task(task, rel):
 
 
 @mcp.tool(annotations=READ)
-def tasks_list(ctx: Context, status: Literal["open", "done", "all"] = "open", limit: int = 100) -> dict:
+def tasks_list(ctx: Context, status: Literal["open", "done", "all"] = "open", limit: int = 100) -> dict[str, Any]:
     """Tasks from the vault's tasks note (the same list as the site). status: open | done | all."""
     def run(token):
         from . import tasks_service
@@ -390,7 +391,7 @@ def _tasks_note(ctx):
 
 @mcp.tool(annotations=WRITE)
 def task_add(text: str, ctx: Context, due: str = "", priority: Literal["low", "normal", "high", "urgent"] = "normal",
-             tags: list[str] | None = None) -> dict:
+             tags: list[str] | None = None) -> dict[str, Any]:
     """Add a task to the tasks note. due: YYYY-MM-DD (optional); tags from the allowed list."""
     def run(token):
         from . import tasks_service
@@ -400,12 +401,13 @@ def task_add(text: str, ctx: Context, due: str = "", priority: Literal["low", "n
             raise ToolError("text: 1 to 255 characters.")
         task = tasks_service.add_task(token.user, clean, due=_date_or_none(due, "due"),
                                       priority=PRIORITY_IN.get(priority, "medium"), tags=list(tags or []))
+        task.refresh_from_db()
         return {"task": _task(task, tasks_service.tasks_note_path(token.user))}
     return _call(ctx, "task_add", _tasks_note(ctx), run, write=True)
 
 
 @mcp.tool(annotations=EDIT)
-def task_complete(task_id: str, ctx: Context) -> dict:
+def task_complete(task_id: str, ctx: Context) -> dict[str, Any]:
     """Mark a task done by its id from tasks_list."""
     def run(token):
         from . import tasks_service
