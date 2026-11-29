@@ -10,7 +10,7 @@
   ``vault_writer.vault_apply``: lock → pull → write → commit → push), like the REST API.
   No deletion: ``archive_note`` moves a note to ``07 - Archives``.
 * Folders in ``MCP_READONLY_FOLDERS`` (and outside the token's ``write_paths``) cannot be written.
-* Every tool call is rate limited per token and written to ``McpCallLog`` (page ``/mcp-log/``).
+* Every tool call is rate limited per token and written to ``McpCallLog`` (page ``/claude-log/``).
 """
 from __future__ import annotations
 
@@ -78,8 +78,12 @@ class BearerAuth:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":                      # lifespan events go to the SDK app
+        if scope["type"] == "lifespan":                  # start-up/shut-down of the SDK session manager
             return await self.app(scope, receive, send)
+        if scope["type"] != "http":                      # websockets etc.: never reach the SDK unauthenticated
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            return
         headers = dict(scope.get("headers") or [])
         header = headers.get(b"authorization", b"").decode("latin-1")
         token = await anyio.to_thread.run_sync(_db(token_from_header), header)
@@ -234,11 +238,11 @@ def search_notes(query: str, ctx: Context, limit: int = 10) -> dict[str, Any]:
     """Search the vault: exact words in titles/text, plus notes similar in meaning (vector index).
     Returns paths for read_note."""
     query = " ".join(str(query or "").split())[:200]
-    if not query:
-        raise ToolError("query is empty.")
 
     def run(token):
         from . import vault_index
+        if not query:
+            raise ToolError("query is empty.")
         _pull(token.user)
         n = _limit(limit, 1, 25)
         text = [{"path": r["path"], "name": r["name"], "modified": r["modified"], "snippet": _plain(r["snippet_html"])}
@@ -333,8 +337,9 @@ def update_note(path: str, content: str, base_sha: str, ctx: Context) -> dict[st
         rel = _clean(path)
         if not re.fullmatch(r"[0-9a-f]{64}", str(base_sha or "")):
             raise ToolError("base_sha must be the 64-character sha returned by read_note.")
-        if not isinstance(content, str) or len(content) > 2_000_000:
-            raise ToolError("content must be a string up to 2 MB.")
+        # The SDK refuses request bodies over 4 MiB; Cyrillic + JSON escaping makes 1M characters the safe cap.
+        if not isinstance(content, str) or len(content) > 1_000_000:
+            raise ToolError("content must be a string up to 1 000 000 characters.")
         result = notes_service.save_note(token.user, rel, content, base_sha, queue_offline=False)
         return {"path": rel, "sha": result.get("sha"), "saved": True}
     return _call(ctx, "update_note", path, run, write=True)
@@ -352,6 +357,10 @@ def archive_note(path: str, ctx: Context, base_sha: str = "") -> dict[str, Any]:
         src = _clean(path)
         if _within(src, [ARCHIVE_DIR]):
             raise ToolError("The note is already in the archive.")
+        # Moving rewrites links in other notes: every one of them must be writable too.
+        plan = notes_service.rename_note(token.user, src, target, preview=True)
+        for rel in plan.get("affected", []):
+            check_writable(token, rel)
         result = notes_service.rename_note(token.user, src, target, base_sha=base_sha or None)
         return {"path": result["path"], "archived_from": src, "links_updated": result.get("updated", [])}
     return _call(ctx, "archive_note", [rel, target], run, write=True)

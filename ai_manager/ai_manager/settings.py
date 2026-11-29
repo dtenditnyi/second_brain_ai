@@ -378,7 +378,7 @@ TEMPLATES[0]['OPTIONS']['context_processors'] += ['django.template.context_proce
 MCP_READONLY_FOLDERS = _env_list('MCP_READONLY_FOLDERS', [])
 MCP_RATE_LIMIT_PER_MINUTE = _env_int('MCP_RATE_LIMIT_PER_MINUTE', 60)
 MCP_LOG_KEEP_DAYS = _env_int('MCP_LOG_KEEP_DAYS', 90)
-# search_notes also asks the vector index (loads the embedding model in the mcp process, ~0.5–1 GB RAM).
+# search_notes also asks the vector index (False = word search only; writes still re-index, like the site).
 MCP_SEMANTIC_SEARCH = os.getenv('MCP_SEMANTIC_SEARCH', 'True') == 'True'
 # Browsers may only call /mcp from these origins (claude.ai calls server-side, without Origin).
 MCP_ALLOWED_ORIGINS = _env_list('MCP_ALLOWED_ORIGINS', ['https://claude.ai'])

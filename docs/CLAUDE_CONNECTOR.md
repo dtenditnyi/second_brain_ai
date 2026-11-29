@@ -17,9 +17,9 @@ Claude (облако Anthropic) ──HTTPS──► Cloudflare (WAF: на /mcp 
   поправить заметку в Obsidian, запись не произойдёт — Claude перечитает и сольёт), `archive_note`
   (перенос в `07 - Archives/…`, ссылки обновляются), `tasks_list`, `task_add`, `task_complete` (та же заметка «Задачи», что и на сайте).
 - **Удаления нет.**
-- Журнал: каждый вызов (токен, инструмент, заметка, результат, время) — страница **`/mcp-log/`**
+- Журнал: каждый вызов (токен, инструмент, заметка, результат, время) — страница **`/claude-log/`**
   (ссылка «Claude log» в Настройках → API tokens). Хранится 90 дней, текстов заметок в журнале нет.
-- Лимит: 60 вызовов в минуту на токен.
+- Лимит: около 60 вызовов инструментов в минуту на токен (считается по журналу — при параллельных вызовах возможен небольшой перебор; это защита от «зацикленного» Claude, а не строгая квота).
 
 ---
 
@@ -57,7 +57,7 @@ docker compose exec web python manage.py check_vault_urls   # разовая п�
 | `MCP_READONLY_FOLDERS` | пусто | папки, которые Claude может читать, но не менять, через запятую, напр. `02 - Areas/Финансы,99 - Templates` |
 | `MCP_RATE_LIMIT_PER_MINUTE` | `60` | вызовов в минуту на токен |
 | `MCP_LOG_KEEP_DAYS` | `90` | сколько дней хранить журнал |
-| `MCP_SEMANTIC_SEARCH` | `True` | поиск по смыслу (процесс `mcp` загружает модель эмбеддингов, +0,5–1 ГБ ОЗУ). `False` — только поиск по словам |
+| `MCP_SEMANTIC_SEARCH` | `True` | поиск по смыслу из векторного индекса. `False` — только поиск по словам. Память это почти не экономит: после первой записи процесс `mcp` всё равно загружает модель эмбеддингов (+0,5–1 ГБ ОЗУ), чтобы переиндексировать изменённую заметку, как это делает сайт |
 
 ## 2. Создать токен для Claude
 
@@ -76,9 +76,12 @@ Cloudflare → **Zero Trust → Networks → Tunnels** → ваш туннель
 |---|---|
 | Subdomain | *пусто* |
 | Domain | `secondbrain-core.com` |
-| Path | `mcp` |
+| Path | `^/mcp$` |
 | Service → Type | `HTTP` |
 | Service → URL | `mcp:8001` |
+
+Path в cloudflared — регулярное выражение: просто `mcp` поймал бы и страницу журнала `/claude-log/`
+и любые адреса, где встречается «mcp». `^/mcp$` — ровно `/mcp`.
 
 Сохраните. **Порядок важен:** правило с путём `mcp` должно стоять **выше** общего правила
 `secondbrain-core.com → http://web:8000` (в списке Public Hostname перетащите его наверх) — иначе запросы уйдут на сайт.
@@ -99,13 +102,14 @@ Claude ходит к коннекторам с фиксированных адр
    - Name: `MCP only from Anthropic`
    - Expression (Edit expression):
      ```
-     (starts_with(http.request.uri.path, "/mcp") and not ip.src in $anthropic_mcp)
+     (http.request.uri.path in {"/mcp" "/mcp/"} and not ip.src in $anthropic_mcp)
      ```
    - Action: **Block**. Deploy.
+   - Не используйте `starts_with(..., "/mcp")` — это заблокировало бы и вашу страницу журнала.
 
 Проверка: `https://secondbrain-core.com/mcp` из браузера телефона теперь даёт **403 от Cloudflare** — это
 правильно (ваш IP не Anthropic). Claude при этом работает. Если список Anthropic поменяется и Claude перестанет
-подключаться — обновите список (в `/mcp-log/` новых вызовов не будет, а в Cloudflare → Security → Events
+подключаться — обновите список (в `/claude-log/` новых вызовов не будет, а в Cloudflare → Security → Events
 будут блокировки с новых адресов).
 
 ## 5. Добавить коннектор в claude.ai
@@ -114,7 +118,13 @@ claude.ai → **Settings → Connectors → Add custom connector**:
 - Name: `Second Brain`
 - Remote MCP server URL: `https://secondbrain-core.com/mcp`
 - Заголовок авторизации: `Authorization` = `Bearer sb_…` (ваш токен из шага 2; слово `Bearer` и пробел обязательны).
-  Поле для заголовка находится в дополнительных настройках (Advanced) формы коннектора.
+
+> ⚠️ **Проверьте это первым делом, до слияния веток.** Я не смог открыть claude.ai ночью и не видел текущую
+> форму. Если в форме «Add custom connector» **нет поля для своего заголовка** (а есть только OAuth Client
+> ID/Secret), фиксированный Bearer из claude.ai/телефона не подключится. Варианты — в
+> `docs/security/QUESTIONS.md`, Q-9. Свой заголовок точно поддерживают Claude Code
+> (`claude mcp add --transport http second-brain https://secondbrain-core.com/mcp --header "Authorization: Bearer sb_…"`)
+> и MCP-коннектор в Messages API (`authorization_token`) — для них всё готово.
 - OAuth Client ID/Secret оставьте пустыми — OAuth здесь не используется.
 
 После добавления Claude покажет 10 инструментов. Коннектор, добавленный на claude.ai, появляется и в
@@ -130,7 +140,7 @@ claude.ai → **Settings → Connectors → Add custom connector**:
    - «Найди в моих заметках, что я писал про <тема>» → `search_notes` + `read_note`.
    - «Добавь задачу: проверить коннектор, срок завтра» → `task_add`.
    - «Допиши в заметку <название> строку “проверено с телефона”» → `append_to_note`.
-3. Откройте на телефоне `https://secondbrain-core.com/mcp-log/` — три–четыре строки с `ok`.
+3. Откройте на телефоне `https://secondbrain-core.com/claude-log/` — три–четыре строки с `ok`.
 4. На GitHub (myObsidian) — коммиты `tasks: …` и `claude: append to …` от «Second Brain».
 5. Включите ПК: Obsidian (obsidian-git) подтянет изменения; задача видна и на странице Tasks сайта.
 
@@ -140,17 +150,18 @@ claude.ai → **Settings → Connectors → Add custom connector**:
   на каждом запросе). Затем удалите коннектор в claude.ai → Settings → Connectors.
 - **Срочно, всё сразу:** `docker compose stop mcp` на сервере (сайт продолжит работать) и/или удалите
   правило `/mcp` в Public Hostname туннеля.
-- Что делал Claude — `/mcp-log/`; любую правку можно откатить в git (каждая запись = отдельный коммит).
+- Что делал Claude — `/claude-log/`; любую правку можно откатить в git (каждая запись = отдельный коммит).
 
 ## Неполадки
 
 | Симптом | Причина / что сделать |
 |---|---|
-| Claude: «не удалось подключиться», в `/mcp-log/` пусто | WAF блокирует новые IP Anthropic (Security → Events) или правило туннеля ниже общего (шаг 3) |
+| Claude: «не удалось подключиться», в `/claude-log/` пусто | WAF блокирует новые IP Anthropic (Security → Events) или правило туннеля ниже общего (шаг 3) |
 | HTTP 401 | Неверный/отозванный токен, у токена нет области `claude`, забыто слово `Bearer` |
-| HTTP 421 Invalid Host | Домен не в `ALLOWED_HOSTS` в `.env` (по умолчанию `secondbrain-core.com` есть) |
+| HTTP 421 Invalid Host | Домен не в `ALLOWED_HOSTS` в `.env` (по умолчанию `secondbrain-core.com` есть). Шаблоны Django вида `.example.com` MCP-сервер не понимает — впишите домен целиком |
 | В журнале `Vault unavailable` | GitHub недоступен или у токена GitHub нет права записи — то же, что на сайте (Настройки) |
 | В журнале `Conflict …` | Нормально: заметку правили параллельно; Claude перечитает и повторит |
-| `read-only folder` | Папка в `MCP_READONLY_FOLDERS` или вне «Write folders» токена |
+| `read-only folder` | Папка в `MCP_READONLY_FOLDERS` или вне «Write folders» токена. У `archive_note` — ещё и заметки, где придётся переписать ссылки на перенесённую |
+| HTTP 413 | Запрос больше 4 МБ (лимит SDK); `update_note` принимает до 1 000 000 символов |
 
 Логи процесса: `docker compose logs -f mcp` (там же предупреждения о неверных токенах с IP).

@@ -208,13 +208,13 @@ def test_tasks_through_the_tasks_note(owner, ctx, remote, tmp_path):
 def test_mcp_log_page_shows_own_calls_only(owner, ctx, client, django_user_model):
     mcp_server.read_note(NOTE, ctx=ctx)
     client.force_login(owner)
-    html = client.get("/mcp-log/").content.decode()
+    html = client.get("/claude-log/").content.decode()
     assert "read_note" in html and NOTE in html
     stranger = django_user_model.objects.create_user(username="stranger", password="x-Long-Pass-123")
     client.force_login(stranger)
-    assert NOTE not in client.get("/mcp-log/").content.decode()
+    assert NOTE not in client.get("/claude-log/").content.decode()
     client.logout()
-    assert client.get("/mcp-log/").status_code == 302
+    assert client.get("/claude-log/").status_code == 302
 
 
 def test_log_retention(owner, ctx, settings):
@@ -304,3 +304,34 @@ def test_real_http_rejects_foreign_host_and_origin(server_url, raw):
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     assert httpx2.post(server_url, headers={**headers, "Host": "evil.example"}, json=body).status_code == 421
     assert httpx2.post(server_url, headers={**headers, "Origin": "https://evil.example"}, json=body).status_code == 403
+
+
+def test_archive_refuses_to_relink_notes_in_readonly_folders(owner, ctx, settings, remote, tmp_path):
+    phone = vh.clone(remote, tmp_path / "phone2")
+    vh.commit_and_push(phone, "02 - Areas/Финансы/Бюджет.md", "# Бюджет\n\nсм. [[05 - Fleeting/Черновик]]\n")
+    vh.commit_and_push(phone, "05 - Fleeting/Черновик.md", "# Черновик\n")
+    settings.MCP_READONLY_FOLDERS = ["02 - Areas/Финансы"]
+    assert "read-only" in tool_error(mcp_server.archive_note, "05 - Fleeting/Черновик.md", ctx=ctx)
+    assert "[[05 - Fleeting/Черновик]]" in vh.remote_file(remote, "02 - Areas/Финансы/Бюджет.md", tmp_path)
+    vh.remote_file(remote, "05 - Fleeting/Черновик.md", tmp_path)          # not moved
+
+
+def test_empty_search_is_journaled(owner, ctx):
+    assert "empty" in tool_error(mcp_server.search_notes, "  ", ctx=ctx)
+    assert McpCallLog.objects.filter(tool="search_notes", ok=False).exists()
+
+
+def test_non_http_scopes_are_refused():
+    sent = []
+
+    async def inner(scope, receive, send):
+        sent.append("inner")
+
+    async def send(message):
+        sent.append(message["type"])
+
+    app = mcp_server.BearerAuth(inner)
+    asyncio.run(app({"type": "websocket", "headers": []}, None, send))
+    assert sent == ["websocket.close"]
+    asyncio.run(app({"type": "lifespan"}, None, send))
+    assert sent[-1] == "inner"

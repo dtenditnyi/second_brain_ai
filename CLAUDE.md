@@ -43,7 +43,7 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
 - `core/mcp_server.py` (SDK `mcp` 2.x `MCPServer`, stateless JSON Streamable HTTP at `/mcp`), served by a SEPARATE
   uvicorn process `ai_manager/mcp_asgi.py` (compose service `mcp`, :8001, entrypoint role `mcp`). Token scope `claude`,
   `BearerAuth` ASGI wrapper + per-tool re-auth from `ctx.headers`; writes only via notes_service/tasks_service.
-  Journal `McpCallLog` → `/mcp-log/`. Guide: `docs/CLAUDE_CONNECTOR.md`. Tests: `tests/test_mcp_connector.py` (real uvicorn + `mcp.Client`).
+  Journal `McpCallLog` → `/claude-log/`. Guide: `docs/CLAUDE_CONNECTOR.md`. Tests: `tests/test_mcp_connector.py` (real uvicorn + `mcp.Client`).
 - Security: `docs/security/REVIEW.md` / `QUESTIONS.md`; CSP via Django `SECURE_CSP` (inline scripts need `nonce="{{ csp_nonce }}"`),
   `REGISTRATION_OPEN`, login throttling, `VAULT_GIT_PROTOCOLS`, `manage.py check_vault_urls`.
 

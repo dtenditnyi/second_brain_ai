@@ -272,7 +272,7 @@ class ApiCallLog(models.Model):
 
 
 class McpCallLog(models.Model):
-    """One MCP tool call from Claude (who, tool, note, result) — shown on /mcp-log/. No note contents."""
+    """One MCP tool call from Claude (who, tool, note, result) — shown on /claude-log/. No note contents."""
     token = models.ForeignKey(ApiToken, on_delete=models.SET_NULL, null=True, related_name='mcp_calls')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='mcp_calls')
     tool = models.CharField(max_length=40)

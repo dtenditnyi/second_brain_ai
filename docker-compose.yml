@@ -91,6 +91,15 @@ services:
   mcp:
     <<: *app
     command: ["mcp"]
+    environment:
+      TZ: Europe/Bucharest
+      DB_HOST: db
+      DB_PORT: "5432"
+      LOG_DIR: /app/ai_manager/logs
+      HF_HOME: /data/hf_cache
+      LLAMA_INDEX_CACHE_DIR: /data/hf_cache/llama_index
+      # Tools run in a thread pool (up to 40 threads): no persistent Postgres connection per thread.
+      DB_CONN_MAX_AGE: "0"
     healthcheck:
       # 401 without a token = the app is up and the auth wrapper answers.
       test: ["CMD", "python", "-c", "import http.client, sys; c = http.client.HTTPConnection('127.0.0.1', 8001, timeout=5); c.request('GET', '/mcp'); sys.exit(0 if c.getresponse().status == 401 else 1)"]
