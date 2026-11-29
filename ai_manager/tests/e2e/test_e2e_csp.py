@@ -3,7 +3,7 @@ import pytest
 
 pytestmark = pytest.mark.e2e
 
-PAGES = ["/", "/chat/", "/notes/", "/tasks/", "/settings/", "/notes/tags/", "/notes/graph/", "/weekly/"]
+PAGES = ["/", "/chat/", "/notes/", "/tasks/", "/settings/", "/notes/tags/", "/notes/graph/", "/weekly/", "/claude-log/"]
 
 
 def test_no_csp_violations_on_main_pages(logged_page, live_server):
