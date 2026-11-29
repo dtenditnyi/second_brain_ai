@@ -47,7 +47,7 @@ def client_ip(request):
 def _login_fail_keys(request, username):
     import unicodedata
     # NFKC like Django's UsernameField: "ａｌｉｃｅ" logs in as "alice", so it must share alice's counter.
-    name = unicodedata.normalize('NFKC', str(username or '')).strip().casefold()[:150]
+    name = unicodedata.normalize('NFKC', str(username or '')[:300]).strip().casefold()[:150]
     return (f"sb-login-ip:{client_ip(request)}", f"sb-login-user:{name}")
 
 

@@ -29,6 +29,10 @@
 | R1-7 | 🟢 `HTTPS://…` проходил проверку, но токен не прикреплялся (`auth_env` ищет `https://`). | Схема и хост приводятся к нижнему регистру. | `test_repo_url_scheme_and_host_are_normalised` |
 | R1-8 | 🟢 Разделитель `-----` в RAG-контексте можно было подделать текстом заметки. | Каждый фрагмент в экранированном блоке `<note>…</note>`. | `test_rag_context_note_cannot_close_its_block` |
 
+### Круг 2 — обязательных замечаний нет
+Сделаны мелочи: `check_vault_urls --fix` также нормализует старые `HTTPS://…` и напоминает перезапустить `web`/`mcp`;
+имя пользователя обрезается до NFKC (защита от очень длинных строк). Тест `test_check_vault_urls_normalises_uppercase_scheme`.
+
 **Действие на сервере после выката:** `docker compose exec web python manage.py check_vault_urls` —
 если выведет `BAD:`, проверьте аккаунт и выполните с `--fix`.
 

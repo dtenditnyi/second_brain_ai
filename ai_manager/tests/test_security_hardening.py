@@ -179,3 +179,11 @@ def test_check_vault_urls_command_clears_bad_urls_and_clones(user, isolated_vaul
     call_command("check_vault_urls", "--fix")
     assert UserSettings.objects.get(user=user).github_repo_url == ""
     assert not clone.exists()
+
+
+def test_check_vault_urls_normalises_uppercase_scheme(user):
+    from django.core.management import call_command
+    from core.models import UserSettings
+    UserSettings.objects.filter(user=user).update(github_repo_url="HTTPS://GitHub.com/u/v.git")
+    call_command("check_vault_urls", "--fix")
+    assert UserSettings.objects.get(user=user).github_repo_url == "https://github.com/u/v.git"
