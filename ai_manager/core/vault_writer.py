@@ -17,6 +17,7 @@ The token travels only in the git process environment (see git_sync.auth_env).
 """
 from __future__ import annotations
 
+import contextvars
 import os
 import re
 import time
@@ -32,6 +33,10 @@ AUTHOR_EMAIL = "second-brain@localhost"
 FORBIDDEN_PARTS = {".git", ".obsidian", ".trash"}
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+# Optional check of the paths an operation really changed, set per call by a caller with limited
+# rights (the MCP connector: the token's folders). It runs before the commit; raising discards the change.
+CHANGE_GUARD = contextvars.ContextVar("sb_change_guard", default=None)
 
 PERMISSION_HINT = ("GitHub отклонил запись: у токена нет права записи в репозиторий хранилища. "
                    "Создайте fine-grained PAT с доступом «Contents: Read and write» и сохраните его в Настройках.")
@@ -263,6 +268,10 @@ class VaultRepo:
     def head(self):
         return self._run(lambda: self._git("rev-parse", "HEAD"))
 
+    def discard(self):
+        """Drop uncommitted changes of the clone (no network)."""
+        self._run(lambda: (self._git("reset", "--hard"), self._git("clean", "-fd")))
+
 
 def _user_repo(user):
     from .models import get_user_settings
@@ -297,6 +306,13 @@ def vault_apply(user, operation, message, retries=None, with_commit=False):
             changed, result = operation(repo.local_dir)
             if not changed:
                 return done(result)
+            guard = CHANGE_GUARD.get()
+            if guard is not None:
+                try:
+                    guard(list(changed))
+                except Exception:
+                    repo.discard()              # the refused change must not stay in the clone
+                    raise
             for rel in changed:
                 safe_path(repo.local_dir, rel)
             if not repo.commit(list(changed), message):

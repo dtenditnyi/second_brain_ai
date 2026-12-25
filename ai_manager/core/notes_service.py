@@ -425,6 +425,8 @@ def _ready_frontmatter_tags(content):
     """Tags of a note that comes with its own frontmatter; NoteError unless the frontmatter is
     closed and is a valid YAML mapping."""
     import yaml
+    if re.match(r"---\r?\n---[ \t]*(\r?\n|\Z)", content):           # an empty frontmatter is a closed one
+        return []
     found = fm.split(content)
     if found is None:
         raise NoteError("content начинается с «---», но frontmatter не закрыт строкой «---».")
@@ -434,12 +436,15 @@ def _ready_frontmatter_tags(content):
         raise NoteError(f"frontmatter не разбирается как YAML: {getattr(error, 'problem', None) or 'ошибка'}.") from None
     if meta is not None and not isinstance(meta, dict):
         raise NoteError("frontmatter должен быть набором строк «ключ: значение».")
-    tags = (meta or {}).get("tags")
-    # plain strings only: a nested structure (YAML anchors) could be huge once turned into text
-    if tags is not None and not isinstance(tags, str) and not (
-            isinstance(tags, list) and all(isinstance(tag, str) for tag in tags)):
-        raise NoteError("tags во frontmatter: список строк.")
-    return fm.tags_of({"tags": tags})
+    names = []
+    for key, tags in (meta or {}).items():
+        if str(key).lower() not in ("tags", "tag") or tags is None:        # Obsidian reads all these spellings
+            continue
+        # plain strings only: a nested structure (YAML anchors) could be huge once turned into text
+        if not isinstance(tags, str) and not (isinstance(tags, list) and all(isinstance(tag, str) for tag in tags)):
+            raise NoteError("tags во frontmatter: список строк.")
+        names += fm.tags_of({"tags": tags})
+    return names
 
 
 def create_note(user, folder, title, template=None, tags=None, moc=None, content="", today=None,
@@ -451,7 +456,7 @@ def create_note(user, folder, title, template=None, tags=None, moc=None, content
     """
     title = _validate_title(title)
     folder = _validate_folder(folder)
-    ready = as_is and content.startswith("---")
+    ready = as_is and re.match(r"---\r?\n", content) is not None      # a first line that is exactly «---»
     if ready:
         tasks_md.validate_tags(_ready_frontmatter_tags(content))
     note_type, status = _header_word(note_type, "note", "note_type"), _header_word(status, "active", "status")
@@ -503,8 +508,8 @@ def insert_before_moc(text, entry):
     return body + entry
 
 
-_ATX = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
-_FENCE_LINE = re.compile(r"^\s*(```|~~~)")
+_ATX = re.compile(r"^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+_FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 
 
 def _append_under_heading(text, heading, entry):
@@ -516,11 +521,16 @@ def _append_under_heading(text, heading, entry):
     start = 0
     if lines and lines[0].strip() == "---":            # «# …» inside the frontmatter is a YAML comment
         start = next((i + 1 for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
-    heads, fenced = [], False
+    heads, fence = [], ""
     for i in range(start, len(lines)):
-        if _FENCE_LINE.match(lines[i]):
-            fenced = not fenced
-        elif not fenced and (match := _ATX.match(lines[i].rstrip("\r\n"))):
+        line = lines[i].rstrip("\r\n")
+        mark = _FENCE_LINE.match(line)
+        if fence:                           # inside a code block: only its own kind of fence closes it
+            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) and not mark.group(2).strip():
+                fence = ""
+        elif mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2)):
+            fence = mark.group(1)
+        elif match := _ATX.match(line):
             heads.append((i, len(match.group(1)), match.group(2).strip()))
     hits = [h for h in heads if h[2] == name and level in (0, h[1])]
     if len(hits) != 1:
@@ -532,7 +542,7 @@ def _append_under_heading(text, heading, entry):
     section, rest = "".join(lines[:end]), "".join(lines[end:])
     if not rest:
         return insert_before_moc(section, entry)
-    return section.rstrip("\n") + "\n" + entry + "\n" + rest
+    return section.rstrip("\r\n") + "\n" + entry + "\n" + rest
 
 
 def append_to_note(user, rel, text, message=None, before_moc=False, heading=None):
@@ -577,7 +587,7 @@ def edit_note(user, rel, edits, base_sha):
             raise NoteConflict(current, sha(current), "")
         text = current
         for number, (old, new) in enumerate(edits, 1):
-            count = text.count(old)
+            count = len(re.findall(f"(?={re.escape(old)})", text))          # overlapping matches count too
             if count != 1:
                 raise NoteError(f"edit {number}: old_text occurs {count} times in the note (must be exactly once); "
                                 "nothing was written.")
@@ -629,6 +639,14 @@ def _relink(text, old_rel, new_rel, bare_names=True):
     return pattern.sub(lambda m: m.group(1) + lookup[m.group(2).casefold()] + m.group(3), text)
 
 
+def _case_clash(root, rel, new_rel):
+    """An existing note (other than ``rel``) whose path differs from ``new_rel`` only by letter case:
+    two files on the Linux server, one colliding file in a Windows / macOS clone."""
+    def key(path):
+        return unicodedata.normalize("NFC", path).casefold()
+    return next((other for other, _full in _walk_md(Path(root)) if other != rel and key(other) == key(new_rel)), None)
+
+
 def _rename_plan(root, rel, new_rel):
     """(source and target as spelled on disk, their paths, {note: text with rewritten links})."""
     asked = rel
@@ -637,6 +655,8 @@ def _rename_plan(root, rel, new_rel):
         raise NoteError("Заметка не найдена.", status=404)
     if dst.exists():
         raise NoteError("Заметка с таким именем уже есть.")
+    if _case_clash(root, rel, new_rel):
+        raise NoteError("Заметка с таким именем уже есть (отличается только регистром букв).")
     updates = {}
     files = list(_walk_md(root))
     stem = PurePosixPath(rel).stem.casefold()

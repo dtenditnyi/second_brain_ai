@@ -57,6 +57,7 @@ mcp = MCPServer("Second Brain", instructions=INSTRUCTIONS, version="2.0.0")
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 EDIT = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False)
+PATCH = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)   # a repeat is a conflict
 
 
 # --------------------------------------------------------------------------- auth
@@ -128,7 +129,7 @@ def _rate_limit(token):
 
 def _nfc(text):
     import unicodedata
-    return unicodedata.normalize("NFC", str(text or "")).strip().strip("/")
+    return re.sub(r"^[\s/]+|[\s/]+$", "", unicodedata.normalize("NFC", str(text or "")))
 
 
 def _within(rel, roots):
@@ -173,12 +174,15 @@ def _message(error):
     if isinstance(error, (notes_service.NoteError, tasks_service.TaskSyncError, ValueError)):
         return str(error)
     if isinstance(error, VaultError):
+        if error.kind == "offline":         # the site's own text promises a queue; this connector has none
+            return "Vault unavailable (offline): GitHub cannot be reached, nothing was written. Retry later."
         return f"Vault unavailable ({error.kind}): {error.message}"
     return None
 
 
 def _call(ctx, tool, note, fn, write=False):
     """Authenticate (from the request headers), limit, check rights, run ``fn(token)``, journal."""
+    from . import vault_writer
     started = time.monotonic()
     close_old_connections()
     try:
@@ -190,10 +194,14 @@ def _call(ctx, tool, note, fn, write=False):
         except ToolError as error:
             _log(token, tool, note, False, "rate_limited", started)
             raise ToolError(str(error)) from None
+        guard = None
         try:
             if write:
                 for rel in (note if isinstance(note, (list, tuple)) else [note]):
                     check_writable(token, rel)
+                # Last line of defence: the service layer may spell a path differently from the request
+                # (normalisation, on-disk names) — every path it really changes is checked before the commit.
+                guard = vault_writer.CHANGE_GUARD.set(lambda changed: [check_writable(token, rel) for rel in changed])
             result = fn(token)
         except Exception as error:
             message = _message(error)
@@ -202,6 +210,9 @@ def _call(ctx, tool, note, fn, write=False):
                 message = "Internal error."
             _log(token, tool, note if not isinstance(note, (list, tuple)) else " → ".join(note), False, message, started)
             raise ToolError(message) from None
+        finally:
+            if guard is not None:
+                vault_writer.CHANGE_GUARD.reset(guard)
         _log(token, tool, note if not isinstance(note, (list, tuple)) else " → ".join(note), True, "", started)
         return result
     finally:
@@ -265,7 +276,8 @@ def search_notes(query: str, ctx: Context, limit: int = 10) -> dict[str, Any]:
 
 @mcp.tool(annotations=READ)
 def read_note(path: str, ctx: Context) -> dict[str, Any]:
-    """Read one note (vault-relative path ending in .md). Returns its Markdown and sha (needed by update_note)."""
+    """Read one note (vault-relative path ending in .md). Returns its Markdown and its sha (the base_sha
+    of update_note, edit_note, move_note)."""
     def run(token):
         from . import notes_service
         rel = _clean(path)
@@ -320,7 +332,9 @@ def create_note(title: str, ctx: Context, folder: str = "", content: str = "", t
         text = str(content or "")
         if len(text) > 200_000:
             raise ToolError("content is longer than 200 000 characters.")
-        ready = text.startswith("---")
+        body = text.lstrip("\r\n")
+        ready = body.startswith(("---\n", "---\r\n"))       # a first line that is exactly «---» opens frontmatter
+        text = body if ready else text
         if ready and (note_type or status or moc or aliases):
             raise ToolError("content already starts with frontmatter: put type, status and aliases there and "
                             "the '🔗 [[…]]' line into the text, or pass content without frontmatter.")
@@ -329,8 +343,10 @@ def create_note(title: str, ctx: Context, folder: str = "", content: str = "", t
         if aliases is not None and (not isinstance(aliases, list) or len(aliases) > 10 or not all(
                 isinstance(a, str) and a.strip() and not re.search(r"[\[\]{}\r\n]", a) for a in aliases)):
             raise ToolError("aliases: up to 10 non-empty strings without [ ] { } or line breaks.")
+        where = _clean(folder, md=False)
+        check_writable(token, f"{where}/{clean_title}.md" if where else f"{clean_title}.md")   # the path as it is written
         path = notes_service.create_note(
-            token.user, folder=_clean(folder, md=False), title=clean_title, tags=list(tags or []), content=text,
+            token.user, folder=where, title=clean_title, tags=list(tags or []), content=text,
             moc=str(moc or "").strip() or None, note_type=note_type, status=status, aliases=aliases,
             as_is=True, dedupe=True)
         if ready and tags:                  # an old-style call: still works, the note's own frontmatter wins
@@ -343,8 +359,9 @@ def create_note(title: str, ctx: Context, folder: str = "", content: str = "", t
 @mcp.tool(annotations=WRITE)
 def append_to_note(path: str, text: str, ctx: Context, heading: str = "") -> dict[str, Any]:
     """Append text to an existing note: at its end, before a closing '🔗 [[…]]' line if there is one.
-    heading (optional, e.g. "Log" or "## Log"): append at the end of that section instead; it must
-    match exactly one heading, otherwise nothing is written. Safe with concurrent Obsidian edits."""
+    heading (optional, e.g. "Log" or "## Log"): append at the end of that section (after its
+    sub-sections) instead; it must match exactly one heading, otherwise nothing is written.
+    Safe with concurrent Obsidian edits."""
     def run(token):
         from . import notes_service
         rel = _clean(path)
@@ -378,7 +395,7 @@ class Edit(TypedDict):
     new_text: str
 
 
-@mcp.tool(annotations=EDIT)
+@mcp.tool(annotations=PATCH)
 def edit_note(path: str, edits: list[Edit], base_sha: str, ctx: Context) -> dict[str, Any]:
     """Change parts of a note without resending it. Every edit replaces old_text — which must occur
     exactly once in the note — with new_text; edits apply in order, all or nothing. base_sha = the
@@ -407,7 +424,9 @@ def edit_note(path: str, edits: list[Edit], base_sha: str, ctx: Context) -> dict
 def _move(token, src, target, base_sha):
     """Rename through the service. It rewrites links in other notes: each of them must be writable
     too — checked under the vault lock, on the state that is written."""
-    from . import notes_service
+    from . import notes_service, tasks_service
+    if _within(src, [tasks_service.tasks_note_path(token.user)]):       # the site would silently start an empty one
+        raise ToolError("This is the tasks note (Settings → tasks note path): it cannot be moved or archived from here.")
 
     def guard(affected):
         for rel in affected:
@@ -423,14 +442,14 @@ def move_note(path: str, new_path: str, ctx: Context, base_sha: str = "") -> dic
     source, target = _nfc(path), _nfc(new_path)
 
     def run(token):
-        from . import notes_service, tasks_service
+        from . import notes_service
         src, dst = _clean(path), _clean(new_path)
         if src == dst:
             raise ToolError("new_path is the same as path.")
-        notes_service._validate_folder(str(PurePosixPath(dst).parent))
-        notes_service._validate_title(PurePosixPath(dst).stem)
-        if _within(src, [tasks_service.tasks_note_path(token.user)]):
-            raise ToolError("This is the tasks note (Settings → tasks note path): it cannot be moved from here.")
+        name = PurePosixPath(dst)
+        notes_service._validate_folder(str(name.parent))
+        if notes_service._validate_title(name.stem) != name.stem or name.suffix != ".md":
+            raise ToolError("new_path: the note name has stray spaces or its extension is not '.md'.")
         result = _move(token, src, dst, base_sha)
         return {"path": result["path"], "moved_from": src, "links_updated": result.get("updated", [])}
     return _call(ctx, "move_note", [source, target], run, write=True)
@@ -477,6 +496,20 @@ def tasks_list(ctx: Context, status: Literal["open", "done", "all"] = "open", li
     return _call(ctx, "tasks_list", "", run)
 
 
+def _fresh_task(token, task_id):
+    """The task by its id after re-reading the tasks note: the cache may be older than an edit made in
+    Obsidian. The sync also sends the owner's own queued site saves — those are not Claude's writes,
+    so the token's write guard is lifted for it."""
+    from . import tasks_service, vault_writer
+    from .api_v1 import _find_task
+    guard = vault_writer.CHANGE_GUARD.set(None)
+    try:
+        tasks_service.sync_tasks(token.user, force=True)
+    finally:
+        vault_writer.CHANGE_GUARD.reset(guard)
+    return _find_task(token.user, task_id)
+
+
 def _tasks_note(ctx):
     """Tasks note path for the caller (to check write rights before the call)."""
     from . import tasks_service
@@ -506,8 +539,7 @@ def task_complete(task_id: str, ctx: Context) -> dict[str, Any]:
     """Mark a task done by its id from tasks_list."""
     def run(token):
         from . import tasks_service
-        from .api_v1 import _find_task
-        task = _find_task(token.user, task_id)
+        task = _fresh_task(token, task_id)
         tasks_service.update_task(token.user, task.pk, status="done")
         task.refresh_from_db()
         return {"task": _task(task, tasks_service.tasks_note_path(token.user))}
@@ -522,7 +554,7 @@ def task_update(task_id: str, ctx: Context, text: str | None = None, due: str | 
     due: YYYY-MM-DD, "" removes the due date. status: open | done (open re-opens a finished task)."""
     def run(token):
         from . import tasks_service
-        from .api_v1 import OPEN_STATES, PRIORITY_IN, _date_or_none, _find_task
+        from .api_v1 import OPEN_STATES, PRIORITY_IN, _date_or_none
         fields = {}
         if text is not None:
             fields["title"] = " ".join(str(text).split())
@@ -538,7 +570,7 @@ def task_update(task_id: str, ctx: Context, text: str | None = None, due: str | 
             raise ToolError("status: open | done.")
         if not fields and status is None:
             raise ToolError("Nothing to change: pass text, due, priority or status.")
-        task = _find_task(token.user, task_id)
+        task = _fresh_task(token, task_id)
         if status == "done" or (status == "open" and task.status not in OPEN_STATES):   # «in progress» stays as it is
             fields["status"] = "done" if status == "done" else "todo"
         tasks_service.update_task(token.user, task.pk, **fields)
