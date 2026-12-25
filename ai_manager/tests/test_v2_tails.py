@@ -116,8 +116,8 @@ def test_a_flood_of_other_keys_does_not_evict_live_counters(db_cache):
 @pytest.fixture
 def knock(owner):
     """Send one request to the /mcp auth wrapper; returns what it answered. The SDK app behind it must not be reached."""
-    import asyncio
     from core import mcp_server
+    from tests.test_mcp_connector import run_async
     mcp_server._unauthorized_times.clear()
 
     def send_request(token="", cf_ip="203.0.113.5", peer="172.18.0.4", method="POST", path="/mcp"):
@@ -132,7 +132,7 @@ def knock(owner):
         if cf_ip:
             headers.append((b"cf-connecting-ip", cf_ip.encode()))
         scope = {"type": "http", "method": method, "path": path, "headers": headers, "client": (peer, 50000)}
-        asyncio.run(mcp_server.BearerAuth(inner)(scope, None, send))
+        run_async(mcp_server.BearerAuth(inner)(scope, None, send))
         return sent
     yield send_request
     mcp_server._unauthorized_times.clear()

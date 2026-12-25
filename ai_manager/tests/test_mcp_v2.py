@@ -14,7 +14,7 @@ from core import mcp_server, notes_service
 from core.models import ApiToken, McpCallLog
 from tests import vault_helpers as vh
 from tests.test_mcp_connector import (NOTE, Ctx, _session, ctx, owner, raw, real_git, remote,  # noqa: F401
-                                      server_url, tool_error)
+                                      run_async, server_url, tool_error)
 
 WEEK = "06 - Daily/2026 by weeks/Year 2 Semester 1/Fifth week of 2nd year.md"
 HOME = "00 - Maps of content/Главная (Home).md"
@@ -658,7 +658,7 @@ def test_tool_list_and_schemas_over_http(server_url, raw):
     async def scenario(client):
         return (await client.list_tools()).tools
 
-    tools = {t.name: t for t in asyncio.run(_session(server_url, raw, scenario))}
+    tools = {t.name: t for t in run_async(_session(server_url, raw, scenario))}
     assert sorted(tools) == sorted(TOOLS) and "delete_note" not in tools
     # old callers: the original required arguments did not change, every new argument is optional
     required = {name: sorted(tool.input_schema.get("required", [])) for name, tool in tools.items()}
@@ -713,7 +713,7 @@ def test_full_scenario_over_http(server_url, raw, remote, tmp_path):
         out["open_ids"] = [t["id"] for t in (await call("tasks_list"))["tasks"]]
         return out
 
-    out = asyncio.run(_session(server_url, raw, scenario))
+    out = run_async(_session(server_url, raw, scenario))
     archived = f"07 - Archives/{renamed}"
     assert out["create"]["path"] == rel and out["stale_edit_is_error"]
     assert out["move"] == {"path": renamed, "moved_from": rel, "links_updated": ["00 - Maps of content/Дневник (MOC).md"]}

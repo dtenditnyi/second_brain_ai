@@ -48,6 +48,13 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
   `append_to_note` before «🔗» / under `heading`). Write logic stays in `notes_service` behind flags (`as_is`, `dedupe`,
   `before_moc`, `heading`, `guard`) so REST/editor behave as before. Tests: `tests/test_mcp_v2.py`; old calls are pinned
   by `tests/test_mcp_compat.py` + `tests/data/mcp_compat_main.json` (recorded on main — do not re-record casually).
+- Rights are checked twice: by the tool on the request, and in `vault_writer.vault_apply` on the paths really changed
+  (`CHANGE_GUARD`, set in `mcp_server._call`). Refused `/mcp` requests are journaled (`log_unauthorized`, user = NULL).
+- Tails (same night): cache = database table `sb_cache` (migration `core.0015`; tests keep LocMem, use the `db_cache`
+  fixture); `notes_service.disk_rel` finds notes stored under NFD names; logout is POST-only; RAG index sync =
+  `rag_engine.sync_index` + manifest `chroma_db/<collection>.manifest.json` (generation counter: a process re-opens
+  its Chroma client when another process wrote). Tests: `tests/test_v2_tails.py`, `tests/test_rag_sync.py`.
+- Async test code must go through `tests.test_mcp_connector.run_async` (Playwright leaves a loop in the main thread).
 - Security: `docs/security/REVIEW.md` / `QUESTIONS.md`; CSP via Django `SECURE_CSP` (inline scripts need `nonce="{{ csp_nonce }}"`),
   `REGISTRATION_OPEN`, login throttling, `VAULT_GIT_PROTOCOLS`, `manage.py check_vault_urls`.
 
