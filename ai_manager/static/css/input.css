@@ -1090,6 +1090,39 @@ body.scroll-locked .scroll-container {
     .sdk-digit { min-height: 2.75rem; flex-direction: row; gap: 0.25rem; font-size: 1.125rem; }
     .sdk-left { margin-top: 0; }
 }
+
+/* ---- Replay of a finished game: an ordinary scrolling page with the same board ---- */
+.sdk-replay-wrap { width: min(100%, 32rem); aspect-ratio: 1; margin: 0 auto; container-type: size; }
+.sdk-replay-wrap .sdk-cell { cursor: default; }
+.sdk-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 0.5rem; }
+.sdk-stats > div {
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border-glass);
+    border-radius: var(--radius-sm);
+    background: var(--bg-glass);
+}
+.sdk-stats dt { font-size: 0.75rem; color: var(--text-muted); }
+.sdk-stats dd { font-size: 1.25rem; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.sdk-marks { position: relative; height: 0.75rem; margin: 0 3.25rem 0.25rem; }
+.sdk-mark { display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 9999px; background: var(--text-muted); }
+.sdk-marks .sdk-mark { position: absolute; top: 0; transform: translateX(-50%); }
+.sdk-mark-error { background: var(--danger); }
+.sdk-mark-slip, .sdk-mark-note_error { background: var(--warning); }
+.sdk-mark-miss { background: var(--active-accent); }
+.sdk-mark-stall { background: var(--info); }
+.sdk-mark-hint { background: var(--success); }
+.sdk-finding {
+    width: 100%;
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding: 0.5rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+    text-align: left;
+}
+.sdk-finding:hover, .sdk-finding:focus-visible { background: var(--bg-glass); color: var(--text-primary); }
 }
 /* The site's «no network» banner would cover the controls; the game page says it in its own message row (outside the layer: the base rule is unlayered). */
 body:has(.sdk-page) #offline-banner { display: none; }

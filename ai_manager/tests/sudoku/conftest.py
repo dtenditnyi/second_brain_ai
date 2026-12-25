@@ -98,3 +98,79 @@ def solving_events(start=1, skip=(), cells=None):
 def stored(game):
     from sudoku.models import SudokuEvent
     return list(SudokuEvent.objects.filter(game=game).order_by("seq"))
+
+
+# ---- Stages 4–5: finished games straight in the database, a local «GitHub» for the vault ------------------
+import itertools  # noqa: E402
+
+_variants = itertools.count(1)
+_order = []
+
+
+def variant(k):
+    """The k-th relabelling of the reference grid: another valid puzzle with the same logic."""
+    table = str.maketrans("123456789", "".join(next(itertools.islice(itertools.permutations("123456789"), k, None))))
+    return REF_GIVENS.translate(table), REF_SOLUTION.translate(table)
+
+
+def solver_order():
+    """Empty cells of the reference grid in the order the logic solver fills them."""
+    if not _order:
+        from sudoku.engine.solver import solve_logic
+        _order.extend(cell_ for step in solve_logic(REF_GIVENS).steps for cell_, _digit in step.placements)
+    return _order
+
+
+def finished_game(user, finished_at, level="expert", seconds=600, status="completed", assisted=False, wrong=0, slow=0):
+    """A finished game with its events: right digits in the solver's order, spread evenly over `seconds`.
+
+    `wrong` — that many digits are first put wrong and fixed 5 s later; `slow` — seconds of silence before the
+    first digit (a stall, and the simple moves of the start become misses); an abandoned game stops half-way.
+    """
+    from sudoku.game import replay
+    from sudoku.models import SudokuEvent, SudokuGame
+    givens, solution = variant(next(_variants))
+    puzzle = make_puzzle(givens, solution, level)
+    cells = solver_order() if status == "completed" else solver_order()[:len(solver_order()) // 2]
+    step = max(1, (seconds - slow - 5 * wrong) * 1000 // (len(cells) + 1))
+    events, t = [], slow * 1000
+    if assisted:
+        events.append({"type": "hint", "cell": None, "digit": None, "t_ms": t, "payload": {"kind": "check_board", "wrong_cells": []}})
+    for n, i in enumerate(cells):
+        t += step
+        if n < wrong:
+            events.append({"type": "place", "cell": i, "digit": int(solution[i]) % 9 + 1, "t_ms": t, "payload": {}})
+            t += 5000
+            events.append({"type": "erase", "cell": i, "digit": None, "t_ms": t, "payload": {}})
+            t += 1
+        events.append({"type": "place", "cell": i, "digit": int(solution[i]), "t_ms": t, "payload": {}})
+    events.append({"type": "complete" if status == "completed" else "abandon", "cell": None, "digit": None,
+                   "t_ms": seconds * 1000, "payload": {}})
+    game = SudokuGame.objects.create(user=user, puzzle=puzzle, status=status, finished_at=finished_at,
+                                     active_ms=seconds * 1000, assisted=assisted, last_seq=len(events),
+                                     state=replay(givens, events))
+    SudokuEvent.objects.bulk_create(SudokuEvent(game=game, seq=n, **event) for n, event in enumerate(events, 1))
+    return game
+
+
+@pytest.fixture
+def vault(player, tmp_path, monkeypatch, isolated_vault):
+    """The player's Obsidian vault: a local bare repository in the place of GitHub. → path of the «remote»."""
+    return connect_vault(player, tmp_path, monkeypatch)
+
+
+def connect_vault(user, tmp_path, monkeypatch, name="remote.git"):
+    import git
+    from core import git_sync, vault_writer
+    from tests import vault_helpers
+    monkeypatch.setattr(git_sync, "Repo", git.Repo)
+    monkeypatch.setattr(vault_writer, "Repo", git.Repo)
+    remote = vault_helpers.make_remote(tmp_path, name=name)
+    user.settings.github_repo_url = str(remote)
+    user.settings.save()
+    return remote
+
+
+def remote_files(remote):
+    from tests.vault_helpers import git
+    return set(git(remote, "ls-tree", "-r", "--name-only", "main").stdout.splitlines())

@@ -46,7 +46,8 @@
     <div id="sdk-done" class="sdk-cover hidden">
       <p class="text-xl font-bold text-fg">Решено!</p>
       <p id="sdk-done-time" class="text-soft tabular-nums"></p>
-      <a id="sdk-done-link" class="btn btn-solid min-h-11" href="{% url 'sudoku_home' %}">К списку партий</a>
+      <a id="sdk-done-link" class="btn btn-solid min-h-11" href="{% url 'sudoku_replay' game.pk %}">Разбор партии</a>
+      <a class="btn btn-ghost min-h-11" href="{% url 'sudoku_home' %}">К списку партий</a>
     </div>
   </div>
 

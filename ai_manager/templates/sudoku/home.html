@@ -52,6 +52,8 @@
         <span class="badge {% if item.status == 'completed' %}badge-success{% else %}badge-muted{% endif %}">{{ item.get_status_display }}</span>
         <span class="text-soft tabular-nums">{{ item.active_ms|sdk_time }}</span>
         {% if item.assisted %}<span class="badge badge-warning">с подсказками</span>{% endif %}
+        {% if item.analysis %}<span class="text-muted">ошибок {{ item.analysis.metrics.errors }} · пропусков {{ item.analysis.metrics.misses }} · затупов {{ item.analysis.metrics.stalls }}</span>{% endif %}
+        <a class="btn btn-ghost btn-sm ml-auto" href="{% url 'sudoku_replay' item.pk %}">Разбор</a>
       </li>
       {% endfor %}
     </ul>

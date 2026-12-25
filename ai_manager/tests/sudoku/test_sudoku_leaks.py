@@ -15,7 +15,8 @@ GAME_KEYS = {"status", "game_status", "level", "level_name", "givens", "state", 
 EVENT_KEYS = {"status", "last_seq", "game_status", "results", "assisted"}
 ERROR_KEYS = EVENT_KEYS | {"code", "msg", "rejected"}
 # Pages and answers that exist while a game is unfinished. Later stages add their own (stats, export, replay, MCP).
-VIEWS = ["/sudoku/", "/sudoku/game/{id}/", "/sudoku/api/games/{id}/", "/settings/"]
+VIEWS = ["/sudoku/", "/sudoku/game/{id}/", "/sudoku/api/games/{id}/", "/settings/", "/sudoku/game/{id}/replay/",
+         "/sudoku/api/export/?game={id}", "/sudoku/api/export/?from=2000-01-01&to=2100-01-01"]
 
 
 def clean(text):

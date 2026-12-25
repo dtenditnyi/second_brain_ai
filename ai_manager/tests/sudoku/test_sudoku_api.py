@@ -51,6 +51,8 @@ def test_other_users_game_is_404(client, game, django_user_model):
     client.force_login(django_user_model.objects.create_user(username="stranger", password="x"))
     assert client.get(f"/sudoku/game/{game.pk}/").status_code == 404
     assert client.get(f"/sudoku/api/games/{game.pk}/").status_code == 404
+    assert client.get(f"/sudoku/game/{game.pk}/replay/").status_code == 404
+    assert client.get(f"/sudoku/api/export/?game={game.pk}").status_code == 404
     assert post(client, game, ev(1, "place", A, 5)).status_code == 404
     assert not stored(game)
     home = client.get("/sudoku/").content.decode()

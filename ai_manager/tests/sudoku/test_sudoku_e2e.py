@@ -22,7 +22,8 @@ from sudoku import services
 from sudoku.engine.grid import PEERS
 from sudoku.game import replay
 from sudoku.models import SudokuGame, SudokuSettings
-from tests.sudoku.conftest import EMPTY, REF_GIVENS, REF_SOLUTION, enable, make_puzzle, stored, wrong_digit
+from tests.sudoku.conftest import (EMPTY, REF_GIVENS, REF_SOLUTION, enable, ev, make_puzzle, solving_events, stored,
+                                   wrong_digit)
 from tests.serial_middleware import _LOCK
 from tests.sudoku.test_sudoku_reducer import AUTO, CASES, events_of
 
@@ -1164,6 +1165,67 @@ def test_service_worker_does_not_cache_game(logged_page, live_server, game):
         return urls;
     }""")
     assert [url for url in cached if "/sudoku/" in url] == []
+
+
+# ---- С7-5: the replay of a finished game ----------------------------------------------------------------------
+
+def test_replay_slider_and_markers(logged_page, live_server, e2e_user, game, browser_errors):
+    p = logged_page
+    size(p, PHONE)
+    wrong = wrong_digit(A)
+    rest = [dict(e, t_ms=15_000 + e["seq"] * 1000) for e in solving_events(start=3)]
+    with _LOCK:                                               # the whole game on the server: a mistake that stays for 10 s
+        answer = services.ingest(e2e_user, game.pk, [ev(1, "place", A, wrong, t_ms=5_000), ev(2, "erase", A, t_ms=15_000),
+                                                     *rest, ev(3 + len(rest), "complete", t_ms=rest[-1]["t_ms"])])
+    assert answer[1]["game_status"] == "completed"
+    p.add_init_script("window.__csp = []; document.addEventListener('securitypolicyviolation', "
+                      "e => window.__csp.push(e.violatedDirective + ' ' + (e.blockedURI || e.sourceFile)));")
+    p.goto(f"{live_server.url}/sudoku/")
+    p.click(f'#sdk-history li[data-game="{game.pk}"] a')        # «Разбор» in the history
+    p.wait_for_url(f"**/sudoku/game/{game.pk}/replay/")
+    p.wait_for_selector('#sdk-replay[data-ready="1"]')
+    slider, label = p.locator("#sdk-replay-slider"), p.locator("#sdk-replay-label")
+    last = len(stored(game))
+    assert slider.get_attribute("max") == slider.input_value() == str(last)
+    assert board(p) == REF_SOLUTION and cells_with(p, "sdk-wrong") == set()      # opens on the final position
+    expect(p.locator("#sdk-replay-next")).to_be_disabled()
+
+    slider.fill("1")                                          # the slider: the moment of the mistake
+    assert board(p)[A] == str(wrong) and cells_with(p, "sdk-wrong") == {A} and board(p).count("0") == len(EMPTY) - 1
+    expect(label).to_contain_text(f"Шаг 1 из {last}")
+    expect(label).to_contain_text("0:05")
+    expect(label).to_contain_text(f"с1к2 = {wrong}")
+    p.click("#sdk-replay-prev")                               # steps back and forth
+    assert board(p) == REF_GIVENS and slider.input_value() == "0"
+    expect(p.locator("#sdk-replay-prev")).to_be_disabled()
+    p.click("#sdk-replay-next")
+    p.click("#sdk-replay-next")
+    assert slider.input_value() == "2" and board(p) == REF_GIVENS and cells_with(p, "sdk-wrong") == set()
+    slider.focus()
+    p.keyboard.press("ArrowRight")                            # the keyboard moves it too
+    assert slider.input_value() == "3" and board(p).count("0") == len(EMPTY) - 1
+
+    error = p.locator('#sdk-findings .sdk-finding[data-type="error"]')          # marks of the findings
+    expect(error).to_have_count(1)
+    expect(error).to_contain_text(f"Ошибка: с1к2 = {wrong}")
+    expect(error).to_contain_text("исправлена через 10 с")
+    slider.fill(str(last))
+    error.click()                                             # a finding takes the board to its moment
+    assert slider.input_value() == "1" and cells_with(p, "sdk-wrong") == {A}
+    marks = p.locator(".sdk-marks .sdk-mark")
+    assert marks.count() == p.locator("#sdk-findings .sdk-finding").count() >= 1
+    mark, track = box(p, ".sdk-marks .sdk-mark-error"), box(p, "#sdk-replay-slider")
+    assert track[0] - 8 <= mark[0] and mark[2] <= track[0] + (track[2] - track[0]) * 0.1 + 8     # near the start, above the slider
+    assert p.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    assert p.locator("#sdk-export").get_attribute("href") == f"/sudoku/api/export/?game={game.pk}"
+
+    p.goto(f"{live_server.url}/sudoku/game/{game.pk}/")         # the game page of a finished game is its replay
+    p.wait_for_url(f"**/sudoku/game/{game.pk}/replay/")
+    if OUT:
+        p.wait_for_selector('#sdk-replay[data-ready="1"]')
+        p.locator("#sdk-replay-slider").fill("1")
+        p.screenshot(path=os.path.join(OUT, "sudoku_replay_dark_390x844.png"), full_page=True)
+    assert p.evaluate("() => window.__csp") == [] and browser_errors == []
 
 
 # ---- G3: the settings block -----------------------------------------------------------------------------------

@@ -4,15 +4,18 @@ Light imports only (no views, no `reverse`): the scheduler and the MCP process u
 The solution of a grid is read here and nowhere else leaves this module while a game is unfinished.
 """
 from collections import Counter
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from . import pool
+from . import analysis, pool
 from .engine import solver
 from .engine.grid import Grid, cell_name
 from .game import Invalid, apply_event, new_state
-from .models import SudokuEvent, SudokuGame, SudokuPuzzle, SudokuSettings
+from .models import SudokuAnalysis, SudokuEvent, SudokuGame, SudokuPuzzle, SudokuSettings
 
 FLAGS = ("highlight_errors", "check_board", "reveal_cell", "next_step", "auto_notes", "auto_remove_notes")
 HINT_KINDS = ("check_board", "reveal_cell", "next_step", "auto_notes")           # the «Подсказки» menu
@@ -301,3 +304,92 @@ def hints_used(game):
         elif row.payload.get("checked"):
             used["highlight_errors"] += 1
     return dict(used)
+
+
+# ---- after the game: analysis, replay, export -------------------------------------------------------------
+
+def zone():
+    return ZoneInfo(settings.SUDOKU_TZ)
+
+
+def _events(game):
+    return [{"seq": row.seq, "t_ms": row.t_ms, **_event_dict(row)} for row in game.events.all()]
+
+
+def ensure_analysis(game):
+    """The analysis of a finished game, computed now if there is none of the current version. None while it is played."""
+    if not game.finished:
+        return None
+    row = SudokuAnalysis.objects.filter(game=game).first()
+    if row and row.version == analysis.VERSION:
+        return row
+    result = analysis.analyze(game.puzzle.givens, game.puzzle.solution, _events(game), settings.SUDOKU_ANALYSIS)
+    return SudokuAnalysis.objects.update_or_create(game=game, defaults={
+        "version": analysis.VERSION, "metrics": result["metrics"], "findings": result["findings"]})[0]
+
+
+def ensure_analyses(user=None, limit=50):
+    """Analyse finished games that still wait for it (newest first). Called by the pages that show it and by the tick."""
+    games = SudokuGame.objects.exclude(status__in=SudokuGame.UNFINISHED).exclude(analysis__version=analysis.VERSION)
+    if user is not None:
+        games = games.filter(user=user)
+    for game in games.select_related("puzzle").order_by("-finished_at")[:limit]:
+        ensure_analysis(game)
+
+
+def frames(game):
+    """The board after every event of a finished game: frame 0 is the start, frame k follows event k.
+
+    `w` lists the cells whose digit differs from the solution — the game is over, so this may be shown.
+    """
+    givens, solution = game.puzzle.givens, game.puzzle.solution
+    state = new_state(givens)
+    out = [{"seq": 0, "t_ms": 0, "type": "start", "cell": None, "label": "начало партии", "v": state["v"],
+            "n": list(state["n"]), "w": []}]
+    for event in _events(game):
+        try:
+            apply_event(givens, state, event)
+        except Invalid:
+            pass                                               # every stored event was accepted once; a replay never stops
+        out.append({"seq": event["seq"], "t_ms": event["t_ms"], "type": event["type"], "cell": event["cell"],
+                    "label": _label(event), "v": state["v"], "n": list(state["n"]),
+                    "w": [i for i, ch in enumerate(state["v"]) if ch != "0" and ch != solution[i]]})
+    return out
+
+
+EVENT_LABELS = {"undo": "отмена", "redo": "возврат", "pause": "пауза", "resume": "продолжение", "complete": "решено",
+                "check_failed": "поле заполнено, есть ошибка", "abandon": "партия брошена"}
+
+
+def _label(event):
+    """What happened, in words, for the line under the replay board."""
+    kind, digit = event["type"], event["digit"]
+    where = cell_name(event["cell"]) if event["cell"] is not None else ""
+    if kind == "hint":
+        name = analysis.HINT_NAMES.get(event["payload"].get("kind"), "")
+        return f"подсказка «{name}»" + (f": {where}" if where else "")
+    return {"place": f"{where} = {digit}", "erase": f"стёрто в {where}", "note_add": f"заметка {digit} в {where}",
+            "note_remove": f"убрана заметка {digit} в {where}"}.get(kind) or EVENT_LABELS.get(kind, kind)
+
+
+def marks(findings, frame_times):
+    """Findings with the frame each belongs to: the last frame that is not later than the finding."""
+    return [{**finding, "frame": sum(1 for t in frame_times[1:] if t <= finding["t_ms"])} for finding in findings]
+
+
+def export_game(game):
+    """Everything about a finished game, the solution included."""
+    row = ensure_analysis(game)
+    return {"id": game.pk, "level": game.puzzle.level, "status": game.status, "assisted": game.assisted,
+            "started_at": game.started_at.isoformat(), "finished_at": game.finished_at.isoformat(),
+            "active_ms": game.active_ms, "givens": game.puzzle.givens, "solution": game.puzzle.solution,
+            "events": _events(game),
+            "analysis": {"version": row.version, "metrics": row.metrics, "findings": row.findings}}
+
+
+def finished_between(user, first_day, last_day):
+    """Finished games of the user whose local (SUDOKU_TZ) day of finishing is within the two dates, oldest first."""
+    start = datetime.combine(first_day, time.min, zone())
+    end = datetime.combine(last_day, time.max, zone())
+    return (SudokuGame.objects.filter(user=user, finished_at__range=(start, end))
+            .exclude(status__in=SudokuGame.UNFINISHED).select_related("puzzle").order_by("finished_at"))

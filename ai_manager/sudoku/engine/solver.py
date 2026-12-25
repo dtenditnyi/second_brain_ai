@@ -114,27 +114,59 @@ def direct_singles(position):
     return found
 
 
-def justify(position, cell, digit):
+class Knowledge:
+    """Candidates the eliminating techniques have ruled out so far in one game: (cell, digit) → technique.
+
+    An elimination stays true for the rest of the game, but the pattern that gave it may be gone a few
+    digits later (a pair whose cell got filled). Without this memory a move that rests on an earlier
+    deduction would look unfounded.
+    """
+
+    def __init__(self):
+        self.why = {}
+
+    def grid(self, position):
+        """Candidates of the position minus everything known, with the eliminators run until they find nothing."""
+        grid = _grid(position)
+        for cell, digit in self.why:
+            grid.eliminate(cell, digit)
+        hardest = None
+        while True:
+            step = next((s for s in (t.fn(grid) for t in ELIMINATORS) if s), None)
+            if not step:
+                return grid
+            # Simplest goes first, so a simpler step that shows up only after a harder one rests on it.
+            if hardest is None or ORDER[step.technique] > ORDER[hardest]:
+                hardest = step.technique
+            for key in step.eliminations:
+                self.why.setdefault(key, hardest)
+            grid.apply(step)
+
+
+def justify(position, cell, digit, known=None):
     """The simplest technique that explains placing `digit` into `cell`, or None.
 
-    A direct single explains itself. Otherwise eliminating techniques are applied (simplest first, no
-    digit is placed) until the move becomes a single; the answer is the hardest of them. This is a guess
-    about how a person could have reasoned, not a fact.
+    A direct single explains itself. Otherwise the move must be a single once the eliminations found so far
+    (`known`, or just those of this position) are taken into account; the answer is the hardest elimination
+    that this single rests on. This is a guess about how a person could have reasoned, not a fact.
     """
-    grid = _grid(position)
-    kind = _single_kind(grid, cell, digit)
+    fresh = _grid(position)
+    kind = _single_kind(fresh, cell, digit)
     if kind:
         return kind
-    hardest = None
-    while True:
-        step = next((s for s in (t.fn(grid) for t in ELIMINATORS) if s), None)
-        if not step:
-            return None
-        grid.apply(step)
-        if hardest is None or ORDER[step.technique] > ORDER[hardest]:
-            hardest = step.technique
-        if _single_kind(grid, cell, digit):
-            return hardest
+    known = Knowledge() if known is None else known
+    grid = known.grid(position)
+    bit = BIT[digit]
+    if not grid.cands[cell] & bit:
+        return None
+    options = []
+    for unit in (BOXES[BOX[cell]], ROWS[ROW[cell]], COLS[COL[cell]]):      # a hidden single thanks to eliminations
+        if not any(grid.cands[i] & bit for i in unit if i != cell):
+            options.append(max((known.why[i, digit] for i in unit if i != cell and fresh.cands[i] & bit), key=ORDER.get))
+    if grid.cands[cell] == bit:                                             # a naked single thanks to eliminations
+        options.append(max((known.why[cell, d] for d in range(1, 10) if d != digit and fresh.cands[cell] & BIT[d]),
+                           key=ORDER.get))
+    return min(options, key=ORDER.get) if options else None
 
 
 def next_placement(position, techniques=None):

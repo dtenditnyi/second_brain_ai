@@ -69,3 +69,12 @@ class SudokuEvent(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["game", "seq"], name="sudoku_event_seq")]
         ordering = ["seq"]
+
+
+class SudokuAnalysis(models.Model):
+    """What `sudoku.analysis` found in a finished game; recomputed when the analyser gets a newer version."""
+    game = models.OneToOneField(SudokuGame, on_delete=models.CASCADE, related_name="analysis")
+    version = models.IntegerField()
+    metrics = models.JSONField(default=dict)
+    findings = models.JSONField(default=list)
+    updated_at = models.DateTimeField(auto_now=True)
