@@ -82,6 +82,8 @@ def grade(givens):
     if not result.solved:
         return None
     counts = Counter(step.technique for step in result.steps)
+    if not counts:                                            # a full grid: nothing to grade
+        return None
     hardest = max(counts, key=ORDER.get)
     return {"level": LEVELS[BY_ID[hardest].level], "hardest_technique": hardest,
             "rating": sum(BY_ID[t].weight * n for t, n in counts.items()), "technique_counts": dict(counts)}

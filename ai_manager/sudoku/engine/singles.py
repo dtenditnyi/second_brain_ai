@@ -1,5 +1,5 @@
 """Singles: the only techniques that place a digit."""
-from .grid import BOXES, COLS, COUNT, DIGITS, ROWS, Step, cell_name, unit_name
+from .grid import BOXES, COLS, COUNT, DIGITS, PEERS, ROWS, Step, cell_name, unit_name
 
 
 def _hidden(grid, technique, units, first_unit):
@@ -25,6 +25,9 @@ def naked_single(grid):
     for i in range(81):
         if COUNT[grid.cands[i]] == 1:
             d = DIGITS[grid.cands[i]][0]
+            seen = {grid.values[p] for p in PEERS[i]} - {0}
+            why = (f"все цифры, кроме {d}, уже есть в строке, столбце или квадрате" if len(seen) == 8
+                   else f"в клетке остался один кандидат — {d}")        # the rest was removed by eliminations
             return Step("naked_single", placements=[(i, d)], cells=[i], digits=[d], area=cell_name(i),
-                        explanation=f"{cell_name(i)}: все цифры, кроме {d}, уже есть в строке, столбце или квадрате.")
+                        explanation=f"{cell_name(i)}: {why}.")
     return None

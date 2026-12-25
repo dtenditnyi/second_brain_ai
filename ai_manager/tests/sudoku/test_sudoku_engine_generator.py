@@ -27,6 +27,20 @@ def test_medium_needs_a_line_or_naked_single_and_nothing_harder():
     assert set(puzzle["technique_counts"]) <= {"hidden_single_box", "hidden_single_line", "naked_single"}
 
 
+def test_free_digging_gives_unique_logic_solvable_grids_of_the_harder_levels():
+    made = [generator.make(random.Random(seed)) for seed in range(40)]
+    made = [puzzle for puzzle in made if puzzle]
+    assert len(made) >= 20 and {p["level"] for p in made} >= {"hard", "master"}
+    for puzzle in made:
+        check(puzzle, puzzle["level"])
+
+
+def test_rule_digging_gives_the_asked_level():
+    for level, seed in (("hard", 21), ("expert", 5)):
+        puzzle = generator.generate(level, random.Random(seed), deadline=time.monotonic() + 60)
+        check(puzzle, level)
+
+
 def test_generate_gives_up_at_the_deadline():
     assert generator.generate("master", random.Random(1), deadline=time.monotonic() - 1) is None
 

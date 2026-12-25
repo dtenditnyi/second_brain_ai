@@ -85,4 +85,8 @@ def test_grade_reports_level_by_hardest_technique():
     assert graded["level"] == LEVELS[max(BY_ID[t].level for t in graded["technique_counts"])]
     assert graded["hardest_technique"] == max(graded["technique_counts"], key=ORDER.get)
     assert graded["level"] in ("expert", "master")
+    counts = graded["technique_counts"]                                     # the rating counts every repeat
+    assert graded["rating"] == sum(BY_ID[t].weight * n for t, n in counts.items()) and max(counts.values()) > 1
+    assert graded["rating"] > sum(BY_ID[t].weight for t in counts)
+    assert grade(REF_SOLUTION) is None                                      # a full grid: nothing to grade
     assert grade("0" * 81) is None                                          # not solvable by logic → thrown away

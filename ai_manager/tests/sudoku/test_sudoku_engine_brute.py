@@ -8,10 +8,12 @@ def test_reference_has_exactly_one_solution_and_it_matches_the_spec():
 
 
 def test_two_solutions_are_counted_up_to_the_limit():
-    loose = REF_GIVENS.replace("9", "0", 1)
     many = "0" * 81
     assert count_solutions(many, limit=2) == 2 and count_solutions(many, limit=5) == 5
-    assert count_solutions(loose, limit=3) >= 1
+    rectangle = list(REF_SOLUTION)                                         # two digits that can swap places
+    for i in (3, 8, 21, 26):
+        rectangle[i] = "0"
+    assert count_solutions("".join(rectangle), limit=5) == 2
 
 
 def test_contradiction_has_no_solution():

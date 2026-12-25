@@ -19,7 +19,7 @@
 | `engine/wings.py` | `xy_wing`, `xyz_wing`, `w_wing` |
 | `engine/chains.py` | `simple_coloring`, `xy_chain` |
 | `engine/solver.py` | Порядок техник, `TECHNIQUES` (id → функция, уровень, вес, русское название), `solve_logic(givens, techniques=None)`, `next_step(grid)`, `direct_singles(values)`, `justify(values, cell, digit)` |
-| `engine/rating.py` | `grade(givens)` → уровень, рейтинг, самая сложная техника, счётчики |
+| `engine/solver.py` (`grade`) | `grade(givens)` → уровень, рейтинг, самая сложная техника, счётчики (отдельного `rating.py` нет — см. журнал) |
 | `engine/generator.py` | `generate(level, rng, deadline)`, `fill(target_per_level, …)` |
 | `sudoku/data/pool.json` | Готовый запас: 40 сеток на уровень (200 всего) |
 
@@ -47,10 +47,10 @@
 
 **Генератор.** Полная случайная сетка (перебор со случайным порядком) → убираем цифры по одной,
 пока решение единственное.
-- Лёгкий и Средний: цифра убирается, только если сетка остаётся решаемой техниками своего уровня
-  (иначе случайная минимальная сетка почти никогда не будет «только одиночки в квадрате»).
-- Сложный, Эксперт, Мастер: копаем до минимальной сетки, оцениваем, кладём в запас того уровня,
-  который получился (ни одна решаемая сетка не пропадает).
+- Лёгкий, Средний, Сложный, Эксперт: цифра убирается, только если сетка остаётся решаемой техниками не выше
+  своего уровня (иначе случайная минимальная сетка почти никогда не будет «только одиночки в квадрате», а
+  «Эксперт» выпадал бы в 2 случаях из 600); уровень получившейся сетки проверяется оценкой.
+- Мастер: копаем до минимальной сетки без правила, оцениваем, кладём в запас того уровня, который получился.
 - Запас в репозитории: `sudoku/data/pool.json`. Загрузка: команда `sudoku_load_pool` (идемпотентна)
   и автоматически при первой новой партии, если в базе нет свободной сетки уровня — на сервере игра
   работает сразу после деплоя без ручных шагов.
@@ -76,11 +76,11 @@
 | `test_sudoku_engine_reference.py::test_reference_without_w_wing_stops_at_spec_position` | набор «одиночки, locked candidates, naked-группы до 4, X-Wing, Swordfish» останавливается ровно на позиции из спецификации (36 пустых) |
 | `test_sudoku_engine_reference.py::test_reference_w_wing_gives_r1c6_4` | из этой позиции W-Wing (с1к6 и с4к4 = {4,7}, семёрки столбца 5) убирает 4 из с1к4, следующий ход — с1к6 = 4; с W-Wing набор решает сетку до конца |
 | `test_sudoku_engine_reference.py::test_missed_nine_is_box_hidden_single` | с3к7 = 9 — скрытая одиночка в правом верхнем квадрате в подходящей позиции |
-| `test_sudoku_engine_soundness.py` | на всех сетках запаса: ни один шаг ни одной техники не ставит цифру, отличную от решения, и не исключает цифру решения |
+| `test_sudoku_engine_pool.py::test_no_step_of_any_technique_contradicts_the_solution` | на всех сетках запаса: ни один шаг ни одной техники не ставит цифру, отличную от решения, и не исключает цифру решения |
 | `test_sudoku_engine_pool.py` | файл запаса: ≥ 30 сеток на уровень, всего 200; у каждой одно решение, решается без угадывания, уровень и самая сложная техника соответствуют таблице; повторов нет |
 | `test_sudoku_engine_generator.py` | генератор с фиксированным зерном даёт сетку нужного уровня (Лёгкий, Средний — быстро); сетка проходит те же проверки, что и запас |
 | `test_sudoku_engine_solver.py` | формат шага и русское пояснение; `next_placement` (цепочка до постановки цифры); `justify`; `direct_singles` |
-| `test_sudoku_engine_rating.py` | уровень по самой сложной технике; рейтинг растёт с числом применений; число пустых клеток на уровень не влияет |
+| `test_sudoku_engine_solver.py::test_grade_reports_level_by_hardest_technique`, `test_sudoku_engine_pool.py` | уровень по самой сложной технике; рейтинг растёт с числом применений; число пустых клеток на уровень не влияет |
 | `test_sudoku_pool_commands.py` | `sudoku_load_pool` идемпотентна; `sudoku_fill_pool` доводит запас до минимума |
 | `test_sudoku_engine_purity.py` | в `sudoku/engine/` нет импортов `django`, `core`, сетевых и ИИ-библиотек; во всём приложении нет прямого git и вызовов ИИ |
 
@@ -439,9 +439,9 @@
 | С4-11 | «Открыть клетку» — одна цифра одним запросом | `test_sudoku_hints.py::test_reveal_cell_returns_single_digit` |
 | С5-1 | Решатель и генератор — чистый Python без Django | `test_sudoku_engine_purity.py` |
 | С5-2 | Сетка: ровно одно решение; решается логикой, иначе выбросить | `test_sudoku_engine_pool.py`, `test_sudoku_engine_generator.py` |
-| С5-3 | Уровень = самая сложная техника (+ сколько раз), не число пустых клеток | `test_sudoku_engine_rating.py::test_level_by_hardest_technique`, `::test_rating_counts_repeats`, `::test_empty_cells_do_not_set_level` |
+| С5-3 | Уровень = самая сложная техника (+ сколько раз), не число пустых клеток | `test_sudoku_engine_solver.py::test_grade_reports_level_by_hardest_technique`, `::test_technique_table_matches_the_spec_levels`; `test_sudoku_engine_pool.py::test_rating_grows_with_how_often_the_hardest_technique_is_needed`, `::test_level_does_not_follow_the_number_of_empty_cells` |
 | С5-4 | Шаг решателя: техника, клетки, цифра, исключения, пояснение по-русски | `test_sudoku_engine_solver.py::test_step_format_and_russian_explanation` |
-| С5-5 | Запас ≥ 30 на уровень, `sudoku_fill_pool`, планировщик пополняет; игра стартует сразу | `test_sudoku_pool_commands.py::test_load_pool_idempotent`, `::test_fill_pool_reaches_minimum`; `test_sudoku_tick.py::test_tick_fills_pool`; `test_sudoku_api.py::test_new_game_loads_pool_file_when_db_empty`, `::test_exhausted_level_says_so` |
+| С5-5 | Запас ≥ 30 на уровень, `sudoku_fill_pool`, планировщик пополняет; игра стартует сразу | `test_sudoku_pool_commands.py::test_load_pool_is_idempotent`, `::test_fill_pool_reaches_minimum`; `test_sudoku_tick.py::test_tick_fills_pool`; `test_sudoku_api.py::test_new_game_loads_pool_file_when_db_empty`, `::test_exhausted_level_says_so` |
 | С5-6 | Одна сетка не выдаётся дважды | `test_sudoku_api.py::test_same_puzzle_not_given_twice` |
 | С5-7 | Проверочная сетка: три варианта + с3к7 = 9 | `test_sudoku_engine_reference.py` (4 теста, см. этап 1) |
 | С6-1 | Таблицы и поля раздела 6; `givens` уникально; `(game, seq)` уникально; одна незаконченная партия | `test_sudoku_models.py` |
@@ -524,7 +524,7 @@
   адреса → страница и JS → e2e.
 - **Параллельно субагентами (после коммита ядра, каждый в своих файлах):**
   `subsets.py` + `intersections.py`; `fish.py`; `wings.py` + `chains.py` — каждый со своим файлом тестов.
-  Я в это время пишу `generator.py` и `rating.py`.
+  Я в это время пишу `generator.py` и `grade` в `solver.py`.
 - **Субагенты-ревьюеры:** после каждого этапа — независимая проверка diff этапа (до 3 кругов);
   в финале — проверка всей ветки по таблице приёмки.
 

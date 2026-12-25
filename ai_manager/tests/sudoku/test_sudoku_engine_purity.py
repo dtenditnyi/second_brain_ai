@@ -24,6 +24,7 @@ def test_engine_imports_only_the_standard_library():
     for path in files:
         for level, module in imports(path):
             if level:
+                assert level == 1, f"{path.name} imports from outside the engine: {'.' * level}{module}"
                 continue                                                   # relative import inside the engine
             assert module.split(".")[0] in sys.stdlib_module_names, f"{path.name} imports {module}"
             assert module.split(".")[0] not in FORBIDDEN_EVERYWHERE, f"{path.name} imports {module}"
