@@ -65,11 +65,9 @@ def _login_failed(request, username):
     from django.conf import settings
     from django.core.cache import cache
     for key in _login_fail_keys(request, username):
-        cache.add(key, 0, settings.LOGIN_FAIL_WINDOW)
-        try:
-            cache.incr(key)
-        except ValueError:                       # expired between add() and incr()
-            cache.set(key, 1, settings.LOGIN_FAIL_WINDOW)
+        # set(), not incr(): the database cache re-stores an incremented key with its default 5-minute
+        # timeout, which would shrink the window. (Each failure restarts the window — like the 2FA counter.)
+        cache.set(key, cache.get(key, 0) + 1, settings.LOGIN_FAIL_WINDOW)
 
 
 # Authenticate submitted credentials and create a Django login session on success.

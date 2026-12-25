@@ -14,12 +14,14 @@
 """
 from __future__ import annotations
 
+import collections
 import hashlib
 import hmac
 import html
 import json
 import logging
 import re
+import threading
 import time
 from pathlib import PurePosixPath
 from typing import Any, Literal, TypedDict
@@ -96,6 +98,11 @@ class BearerAuth:
         if token is None:
             # A wrong token is worth a warning; no header at all = healthcheck or scanner.
             (logger.warning if header else logger.debug)("MCP 401: ip=%s path=%s", client_ip(headers), scope.get("path"))
+            peer = (scope.get("client") or ("",))[0]
+            # The container healthcheck (loopback, no token, not through Cloudflare) is not journaled.
+            if header or headers.get(b"cf-connecting-ip") or peer not in ("127.0.0.1", "::1"):
+                ip = client_ip(headers) if headers.get(b"cf-connecting-ip") else (peer or "?")
+                await anyio.to_thread.run_sync(_db(log_unauthorized), ip, str(scope.get("method") or ""), bool(header))
             body = json.dumps({"error": "unauthorized", "message": "Bearer token with the 'claude' scope required."})
             await send({"type": "http.response.start", "status": 401, "headers": [
                 (b"content-type", b"application/json"), (b"www-authenticate", b'Bearer realm="second-brain"')]})
@@ -146,16 +153,46 @@ def check_writable(token, rel):
         raise ToolError(f"'{rel}' is outside the folders this token may write.")
 
 
+def _purge_log():
+    from .models import McpCallLog
+    keep = int(getattr(settings, "MCP_LOG_KEEP_DAYS", 90) or 0)
+    if keep > 0:
+        McpCallLog.objects.filter(created_at__lt=timezone.now() - timezone.timedelta(days=keep)).delete()
+
+
 def _log(token, tool, note, ok, detail, started):
     from .models import McpCallLog
     try:
         McpCallLog.objects.create(token=token, user=token.user, tool=tool, note=str(note or "")[:300], ok=ok,
                                   detail=str(detail or "")[:300], duration_ms=int((time.monotonic() - started) * 1000))
-        keep = int(getattr(settings, "MCP_LOG_KEEP_DAYS", 90) or 0)
-        if keep > 0:
-            McpCallLog.objects.filter(created_at__lt=timezone.now() - timezone.timedelta(days=keep)).delete()
+        _purge_log()
         token.touch()
     except Exception as error:  # the answer matters more than the journal
+        logger.warning("MCP call log failed: %s.", type(error).__name__)
+
+
+UNAUTHORIZED = "unauthorized"
+UNAUTHORIZED_PER_MINUTE = 10            # journal rows per minute: guessing tokens must not fill the database
+_unauthorized_times = collections.deque()
+_unauthorized_lock = threading.Lock()
+
+
+def log_unauthorized(ip, method, has_token):
+    """Journal a refused /mcp request (shown to superusers on /claude-log/). No body, no token and no
+    path either — an address may carry a secret (security question Q-9, variant B)."""
+    from .models import McpCallLog
+    now = time.monotonic()
+    with _unauthorized_lock:                # the connector is one process (uvicorn --workers 1)
+        while _unauthorized_times and now - _unauthorized_times[0] > 60:
+            _unauthorized_times.popleft()
+        if len(_unauthorized_times) >= UNAUTHORIZED_PER_MINUTE:
+            return
+        _unauthorized_times.append(now)
+    try:
+        McpCallLog.objects.create(token=None, user=None, tool=UNAUTHORIZED, ok=False,
+                                  note=f"{ip} {method}"[:300], detail="wrong token" if has_token else "no token")
+        _purge_log()
+    except Exception as error:
         logger.warning("MCP call log failed: %s.", type(error).__name__)
 
 

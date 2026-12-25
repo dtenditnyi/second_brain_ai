@@ -346,6 +346,12 @@ REGISTRATION_OPEN = os.getenv('REGISTRATION_OPEN', 'False') == 'True'
 LOGIN_FAILS_PER_IP = _env_int('LOGIN_FAILS_PER_IP', 10)
 LOGIN_FAILS_PER_USER = _env_int('LOGIN_FAILS_PER_USER', 30)
 LOGIN_FAIL_WINDOW = _env_int('LOGIN_FAIL_WINDOW', 900)
+# The counters above, the 2FA counter and capture client ids live in the database, so that every gunicorn
+# worker sees the same numbers (a per-process cache doubled the limits). The table is created by
+# migration core.0015. MAX_ENTRIES: above it the backend drops a third of the keys in key order — the
+# default 300 could be reached with junk logins and would wipe live counters.
+CACHES = {'default': {'BACKEND': 'django.core.cache.backends.db.DatabaseCache', 'LOCATION': 'sb_cache',
+                      'OPTIONS': {'MAX_ENTRIES': 100000}}}
 
 # S-4: Content-Security-Policy (Django's built-in middleware). Scripts only from our origin or with the
 # per-request nonce; images only from our origin, so a prompt-injected ![](https://evil/?q=…) in an AI

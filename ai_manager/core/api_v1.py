@@ -12,6 +12,7 @@ Session cookies are ignored: the API is token-only and CSRF-exempt.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import functools
 import hashlib
@@ -195,6 +196,31 @@ def _landed_file(root, prefix):
     return next((p for p in out.split("\0") if p.startswith(prefix)), None)
 
 
+def _landed_commit(root):
+    """Hash of the commit an earlier try of this very request already pushed (None: there is none).
+    Append and capture check it first, so a retry after a lost answer does not write the text twice (R5.5)."""
+    tag = _IDEM_TAG.get()
+    if not tag:
+        return None
+    try:
+        out = subprocess.run(["git", "-C", str(root), "log", "-n", "1", f"--since={IDEMPOTENCY_KEEP_DAYS}.days",
+                              "--fixed-strings", f"--grep=SB-Request: {tag}", "--format=%H"],
+                             capture_output=True, timeout=20, check=True).stdout.decode("ascii", "replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out or None
+
+
+@contextlib.contextmanager
+def request_tag(*parts):
+    """Mark the commits of one logical request: ``parts`` identify it (who, its key, what it asks)."""
+    ctx = _IDEM_TAG.set(hashlib.sha256(":".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:24])
+    try:
+        yield
+    finally:
+        _IDEM_TAG.reset(ctx)
+
+
 def _idempotent(request, token, data, run):
     from .models import IdempotencyRecord
     key = request.META.get("HTTP_IDEMPOTENCY_KEY", "").strip()
@@ -222,14 +248,14 @@ def _idempotent(request, token, data, run):
             raise ApiError(409, "in_progress", "Запрос с этим Idempotency-Key ещё выполняется.",
                            retryable=True, retry_after=5)
         IdempotencyRecord.objects.filter(pk=record.pk).update(created_at=now)      # abandoned → take over
-    ctx = _IDEM_TAG.set(hashlib.sha256(f"{token.pk}:{key}".encode("utf-8")).hexdigest()[:24])
     try:
-        response = run()
+        # The fingerprint is part of the tag: the same key with another body (allowed again once a 5xx
+        # dropped the record) must not be mistaken for the request whose commit already landed.
+        with request_tag(token.pk, key, fingerprint):
+            response = run()
     except BaseException:
         IdempotencyRecord.objects.filter(pk=record.pk).delete()
         raise
-    finally:
-        _IDEM_TAG.reset(ctx)
     if _is_final(response):
         IdempotencyRecord.objects.filter(pk=record.pk).update(
             in_progress=False, status=response.status_code, body=response.content.decode("utf-8"))
@@ -593,7 +619,8 @@ def notes_append(request, token, data):
     text = data.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 10000:
         raise ApiError(422, "validation_error", "text: от 1 до 10 000 символов.")
-    notes_service.append_to_note(token.user, rel, text, message=f"api: append to {rel}")
+    notes_service.append_to_note(token.user, rel, text, message=_idem_trailer(f"api: append to {rel}"),
+                                 already=_landed_commit)
     return ok({"path": rel, "pushed": True})
 
 
@@ -738,6 +765,9 @@ def capture_text(user, text, target="inbox", token=None):
     entry = _entry(text, stamp)
 
     def operation(root):
+        landed = _landed_commit(root)
+        if landed:                              # the first try was pushed after all (lost answer): same capture
+            return [], landed
         current = _read_file(root, rel)
         if current is None:
             if target != "inbox":
@@ -746,11 +776,12 @@ def capture_text(user, text, target="inbox", token=None):
         full = notes_service.md_path(root, rel)
         full.parent.mkdir(parents=True, exist_ok=True)
         full.write_bytes(notes_service.insert_before_moc(current, entry).encode("utf-8"))
-        return [rel], rel
+        return [rel], None
 
-    _, commit = _apply(user, operation, f"api: capture to {rel}" if token is not None else f"site: capture to {rel}")
+    landed, commit = _apply(user, operation, _idem_trailer(f"api: capture to {rel}" if token is not None
+                                                           else f"site: capture to {rel}"))
     notes_service._reindex(user, changed=[rel])
-    return rel, commit
+    return rel, commit or _short(landed)
 
 
 @endpoint(("POST",))

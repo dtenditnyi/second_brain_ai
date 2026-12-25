@@ -220,5 +220,8 @@ def mcp_log_view(request):
     """Journal of Claude's MCP tool calls with the signed-in user's tokens (docs/CLAUDE_CONNECTOR.md)."""
     from ..models import McpCallLog
     calls = McpCallLog.objects.filter(user=request.user).select_related('token')[:300]
-    return render(request, 'mcp_log.html', {'config': get_user_config(request.user), 'calls': calls,
+    # Requests refused for a missing / wrong token belong to nobody: only the site's superuser sees them,
+    # in a list of their own (a scanner must not push the real calls out of the 300 rows above).
+    refused = McpCallLog.objects.filter(user__isnull=True)[:100] if request.user.is_superuser else []
+    return render(request, 'mcp_log.html', {'config': get_user_config(request.user), 'calls': calls, 'refused': refused,
                                             'keep_days': django_settings.MCP_LOG_KEEP_DAYS})

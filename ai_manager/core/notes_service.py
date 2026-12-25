@@ -545,15 +545,18 @@ def _append_under_heading(text, heading, entry):
     return section.rstrip("\r\n") + "\n" + entry + "\n" + rest
 
 
-def append_to_note(user, rel, text, message=None, before_moc=False, heading=None):
+def append_to_note(user, rel, text, message=None, before_moc=False, heading=None, already=None):
     """Append ``text`` to the very end; ``before_moc``: before a trailing «🔗 …» line;
-    ``heading``: at the end of that section (see ``_append_under_heading``)."""
+    ``heading``: at the end of that section (see ``_append_under_heading``).
+    ``already(root)`` true = an earlier try of this request is in the vault already: write nothing."""
     rel = _norm(rel)
     if not isinstance(text, str) or not text.strip():
         raise NoteError("Пустой текст.")
     entry = text.rstrip("\n") + "\n"
 
     def operation(root):
+        if already and already(root):
+            return [], rel
         real, path = note_on_disk(root, rel)
         current = _read(path)
         if current is None:

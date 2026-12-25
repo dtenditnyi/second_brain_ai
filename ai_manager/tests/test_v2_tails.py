@@ -4,13 +4,15 @@ import datetime
 import unicodedata
 
 import pytest
+from django.test import Client
 from django.utils import timezone
 
 from core import dataview, render, vault_index
 from core.models import ApiCallLog, ApiToken
 from tests import vault_helpers as vh
-from tests.acceptance.test_round4 import real_git, remote, vuser  # noqa: F401
+from tests.acceptance.test_round4 import post, real_git, remote, vclient, vuser  # noqa: F401
 from tests.test_api_contract import Api, bot, note_url  # noqa: F401
+from tests.test_mcp_connector import owner, raw, server_url  # noqa: F401
 
 
 def notes_from(files):
@@ -36,6 +38,172 @@ def test_api_call_log_is_purged_by_age(bot, settings):
     kept = _old_call(token, 200)
     Api(bot)("get", "/api/v1/sync/")
     assert ApiCallLog.objects.filter(pk=kept).exists()
+
+
+# --------------------------------------------------------------------------- Б4 login / 2FA counters in a shared cache
+
+DB_CACHE = {"default": {"BACKEND": "django.core.cache.backends.db.DatabaseCache", "LOCATION": "sb_cache",
+                        "OPTIONS": {"MAX_ENTRIES": 100000}}}
+
+
+@pytest.fixture
+def db_cache(db, settings):
+    """The production cache (the test settings keep an in-memory one for the tests that run without a database)."""
+    from django.core.cache import cache
+    settings.CACHES = DB_CACHE
+    cache.clear()
+    return cache
+
+
+def _cache_rows(part):
+    from django.db import connection
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT cache_key, expires FROM sb_cache WHERE cache_key LIKE %s", [f"%{part}%"])
+        return dict(cursor.fetchall())
+
+
+def _seconds_left(expires):
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    return (datetime.datetime.fromisoformat(str(expires)) - now).total_seconds()
+
+
+def test_production_settings_use_the_database_cache_and_migrations_create_its_table(db):
+    import ai_manager.settings as production
+    from django.db import connection
+    assert production.CACHES == DB_CACHE
+    assert "sb_cache" in connection.introspection.table_names()
+
+
+def test_login_failure_counters_are_shared_between_workers(client, user, password, settings, db_cache):
+    """Security review: with the per-process cache two gunicorn workers doubled the limit."""
+    from django.core.cache import caches
+    settings.LOGIN_FAILS_PER_IP = 3
+    for _ in range(3):
+        assert client.post("/login/", {"username": "alice", "password": "wrong-password"}).status_code == 200
+    other_worker = caches.create_connection("default")            # shares nothing with this one but the table
+    assert other_worker.get("sb-login-ip:127.0.0.1") == 3 and other_worker.get("sb-login-user:alice") == 3
+    assert client.post("/login/", {"username": "alice", "password": password}).status_code == 429
+    rows = _cache_rows("sb-login-")
+    assert len(rows) == 2
+    for expires in rows.values():                  # LOGIN_FAIL_WINDOW (15 min), not the cache's default 5 min
+        assert 600 < _seconds_left(expires) <= 900
+
+
+def test_2fa_failure_counter_is_shared_too(vuser, db_cache):
+    from core import twofa
+    s = vuser.settings
+    s.totp_enabled, s.totp_secret = True, twofa.new_secret()
+    s.save()
+    browser = Client()
+    browser.post("/login/", {"username": vuser.username, "password": "Str0ng-Pass-123!"})
+    browser.post("/login/2fa/", {"code": "000000"})
+    rows = _cache_rows("sb-2fa-fail")
+    assert len(rows) == 1 and 600 < _seconds_left(next(iter(rows.values()))) <= 900
+
+
+def test_a_flood_of_other_keys_does_not_evict_live_counters(db_cache):
+    """DatabaseCache drops a third of the keys (in key order) above MAX_ENTRIES — 300 by default, which
+    junk logins from a few dozen addresses would reach, wiping the 2FA and per-account counters."""
+    db_cache.set("sb-2fa-fail:1", 7, 900)
+    db_cache.set("sb-login-user:alice", 5, 900)
+    for i in range(400):
+        db_cache.set(f"sb-login-ip:198.51.{i // 200}.{i % 200}", 1, 900)
+    assert db_cache.get("sb-2fa-fail:1") == 7 and db_cache.get("sb-login-user:alice") == 5
+
+
+# --------------------------------------------------------------------------- Б5 refused /mcp requests in the journal
+
+@pytest.fixture
+def knock(owner):
+    """Send one request to the /mcp auth wrapper; returns what it answered. The SDK app behind it must not be reached."""
+    import asyncio
+    from core import mcp_server
+    mcp_server._unauthorized_times.clear()
+
+    def send_request(token="", cf_ip="203.0.113.5", peer="172.18.0.4", method="POST", path="/mcp"):
+        sent = []
+
+        async def inner(scope, receive, send):
+            sent.append("reached the SDK")
+
+        async def send(message):
+            sent.append(message.get("status", message["type"]))
+        headers = [(b"authorization", f"Bearer {token}".encode())] if token else []
+        if cf_ip:
+            headers.append((b"cf-connecting-ip", cf_ip.encode()))
+        scope = {"type": "http", "method": method, "path": path, "headers": headers, "client": (peer, 50000)}
+        asyncio.run(mcp_server.BearerAuth(inner)(scope, None, send))
+        return sent
+    yield send_request
+    mcp_server._unauthorized_times.clear()
+
+
+def refused_rows():
+    from core.models import McpCallLog
+    return list(McpCallLog.objects.filter(user__isnull=True).order_by("id"))
+
+
+def test_refused_mcp_requests_are_journaled_without_secrets(knock):
+    assert knock(token="sb_wrong-SECRET-token", path="/mcp/SECRET-in-the-path")[0] == 401
+    assert knock(method="GET")[0] == 401
+    wrong, missing = refused_rows()
+    assert (wrong.tool, wrong.ok, wrong.note, wrong.detail) == ("unauthorized", False, "203.0.113.5 POST", "wrong token")
+    assert (missing.note, missing.detail, missing.token, missing.user) == ("203.0.113.5 GET", "no token", None, None)
+    stored = " ".join(f"{row.note} {row.detail} {row.tool}" for row in refused_rows())
+    assert "SECRET" not in stored
+
+
+def test_container_healthcheck_is_not_journaled_but_other_local_requests_are(knock):
+    assert knock(cf_ip="", peer="127.0.0.1", method="GET")[0] == 401          # compose healthcheck: no row
+    assert refused_rows() == []
+    assert knock(cf_ip="", peer="127.0.0.1", token="sb_wrong")[0] == 401      # a wrong token is always worth a row
+    assert knock(cf_ip="", peer="192.168.1.77")[0] == 401                     # the LAN, not through Cloudflare
+    assert [row.note for row in refused_rows()] == ["127.0.0.1 POST", "192.168.1.77 POST"]
+
+
+def test_token_guessing_cannot_fill_the_journal(knock, raw):
+    from core import mcp_server
+    for i in range(mcp_server.UNAUTHORIZED_PER_MINUTE + 15):
+        assert knock(token=f"sb_guess{i}")[0] == 401
+    assert len(refused_rows()) == mcp_server.UNAUTHORIZED_PER_MINUTE == 10
+    assert knock(token=raw) == ["reached the SDK"] and len(refused_rows()) == 10     # a valid token is not a row
+
+
+def test_refused_rows_expire_with_the_journal(knock, settings):
+    from core.models import McpCallLog
+    knock(token="sb_old")
+    McpCallLog.objects.filter(user__isnull=True).update(created_at=timezone.now() - datetime.timedelta(days=200))
+    knock(token="sb_new")
+    assert [row.detail for row in refused_rows()] == ["wrong token"] and len(refused_rows()) == 1
+    assert (timezone.now() - refused_rows()[0].created_at).days == 0
+
+
+def test_claude_log_shows_refused_requests_to_the_superuser_only(knock, owner, raw, client, django_user_model):
+    from core import mcp_server
+    from tests.test_mcp_connector import NOTE, Ctx
+    mcp_server.read_note(NOTE, ctx=Ctx(raw))
+    knock(token="sb_wrong")
+    client.force_login(owner)                                  # an ordinary account: its own calls only
+    html = client.get("/claude-log/").content.decode()
+    assert "read_note" in html and "203.0.113.5" not in html and 'id="mcp-refused"' not in html
+    root = django_user_model.objects.create_superuser(username="root", password="x-Long-Pass-123")
+    client.force_login(root)
+    html = client.get("/claude-log/").content.decode()
+    assert 'id="mcp-refused"' in html and "203.0.113.5 POST" in html and "wrong token" in html
+    assert html.count("badge-danger") >= 2 and NOTE not in html            # marked; the owner's calls stay private
+
+
+def test_refused_request_over_real_http_is_journaled(server_url, owner):
+    import httpx2
+    from core import mcp_server
+    mcp_server._unauthorized_times.clear()
+    headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"secret": "BODY-SECRET"}}
+    assert httpx2.post(server_url, headers=headers, json=body).status_code == 401                # like the healthcheck
+    assert refused_rows() == []
+    assert httpx2.post(server_url, headers={**headers, "Authorization": "Bearer sb_nope"}, json=body).status_code == 401
+    (row,) = refused_rows()
+    assert (row.note, row.detail) == ("127.0.0.1 POST", "wrong token")
 
 
 # --------------------------------------------------------------------------- Б6 NFD file names (R4.5)
@@ -161,3 +329,70 @@ def test_dataview_block_limit_is_still_reported_as_a_slow_query(monkeypatch):
     monkeypatch.setattr(dataview, "TIME_LIMIT", -1)
     html = render.render_note(".", "a.md", BLOCK, notes_from(vh.FIXTURE_VAULT))["html"]
     assert "слишком долго" in html and "Лимит времени Dataview на заметку" not in html
+
+
+# --------------------------------------------------------------------------- Б1 a retry after a push that landed (R5.5)
+
+@pytest.fixture
+def lost_answer(monkeypatch):
+    """While ``lost_answer["on"]``: the push reaches the remote, but the site sees a timeout."""
+    from core import vault_writer
+    real, state = vault_writer.VaultRepo.push, {"on": False}
+
+    def push(self):
+        real(self)
+        if state["on"]:
+            raise vault_writer.VaultError("offline", "push timed out")
+    monkeypatch.setattr(vault_writer.VaultRepo, "push", push)
+    return state
+
+
+def _lost_then_retry(lost_answer, call):
+    lost_answer["on"] = True
+    first = call()
+    lost_answer["on"] = False
+    return first, call()
+
+
+def test_api_append_retry_after_a_push_that_landed_does_not_write_twice(bot, remote, tmp_path, lost_answer):
+    api = Api(bot)
+    rel = api("post", "/api/v1/notes", {"folder": FOLDER, "name": "Журнал", "content": DIGEST}).json()["path"]
+    payload = {"path": rel, "text": "строка от бота"}
+    first, again = _lost_then_retry(lost_answer, lambda: api("post", "/api/v1/notes/append/", payload, key="k-append"))
+    assert first.status_code == 503 and first.json()["error"]["retryable"] is True
+    assert again.status_code == 200 and again.json() == {"path": rel, "pushed": True}
+    assert vh.remote_file(remote, rel, tmp_path).count("строка от бота") == 1
+    assert api("post", "/api/v1/notes/append/", payload, key="k-append").headers["Idempotent-Replayed"] == "true"
+    assert api("post", "/api/v1/notes/append/", payload, key="k-other").status_code == 200     # a new key is a new line
+    assert vh.remote_file(remote, rel, tmp_path).count("строка от бота") == 2
+    assert api("post", "/api/v1/notes/append/", payload).status_code == 200                    # no key: no memory
+    assert vh.remote_file(remote, rel, tmp_path).count("строка от бота") == 3
+
+
+def test_api_capture_retry_after_a_push_that_landed_does_not_write_twice(bot, remote, tmp_path, settings, lost_answer):
+    api, payload = Api(bot), {"text": "идея от бота", "target": "inbox"}
+    first, again = _lost_then_retry(lost_answer, lambda: api("post", "/api/v1/capture", payload, key="k-capture"))
+    assert first.status_code == 503
+    assert again.status_code == 201 and again.json()["path"] == settings.CAPTURE_INBOX_NOTE
+    landed = vh.git(remote, "log", "-1", "--format=%h", "main").stdout.strip()
+    assert again.json()["commit"] and landed.startswith(again.json()["commit"])               # the commit that landed
+    assert vh.remote_file(remote, settings.CAPTURE_INBOX_NOTE, tmp_path).count("идея от бота") == 1
+    # the same key with ANOTHER text after a lost answer is another request: it must be written, not swallowed
+    lost_answer["on"] = True
+    assert api("post", "/api/v1/capture", {"text": "первая", "target": "inbox"}, key="k-reused").status_code == 503
+    lost_answer["on"] = False
+    assert api("post", "/api/v1/capture", {"text": "вторая", "target": "inbox"}, key="k-reused").status_code == 201
+    inbox = vh.remote_file(remote, settings.CAPTURE_INBOX_NOTE, tmp_path)
+    assert inbox.count("первая") == 1 and inbox.count("вторая") == 1
+
+
+def test_site_capture_retry_after_a_push_that_landed_does_not_write_twice(vclient, remote, tmp_path, settings, lost_answer):
+    """The PWA resends a queued capture with the same client_id until it gets an answer."""
+    send = lambda text="с телефона", cid="c-1": post(vclient, "/api/capture/", {"text": text, "client_id": cid})
+    first, again = _lost_then_retry(lost_answer, send)
+    assert first.status_code == 503 and again.status_code == 200 and again.json()["commit"]
+    assert vh.remote_file(remote, settings.CAPTURE_INBOX_NOTE, tmp_path).count("с телефона") == 1
+    assert send(cid="c-2").status_code == 200                                                   # another capture
+    assert send(text="другое", cid="c-3").status_code == 200
+    inbox = vh.remote_file(remote, settings.CAPTURE_INBOX_NOTE, tmp_path)
+    assert inbox.count("с телефона") == 2 and inbox.count("другое") == 1
