@@ -72,19 +72,27 @@ def md_path(root, rel):
         raise NoteError(str(error)) from None
 
 
+def _fold(name):
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def disk_rel(root, rel):
-    """``rel`` as it is spelled on disk. Paths arrive NFC-normalised, but a note or folder may be
-    stored under an NFD name (iOS / isomorphic-git clients, R4.5): every segment that does not
-    exist is matched to a sibling that is the same after NFC. A part that exists nowhere (a new
-    note) stays as given."""
-    if rel.isascii() or (Path(root) / rel).exists():
-        return rel
+    """``rel`` as it is spelled on disk. A request names a note the way Obsidian resolves it — NFC,
+    whatever the letter case — while the file may be stored under an NFD name (iOS / isomorphic-git
+    clients, R4.5) or with other capitals. Every segment that is not there exactly is matched to a
+    sibling that is the same after NFC + casefold. So a new note lands in the existing folder, and
+    a «new» name that differs from an existing note only by case IS that note: two such files on
+    the Linux server are one file in a Windows / macOS clone, where the pull would overwrite the
+    owner's note. A part that exists nowhere (a really new note) stays as given."""
     current, parts = Path(root), []
     for part in rel.split("/"):
-        if current.is_dir() and not (current / part).exists():
-            wanted = unicodedata.normalize("NFC", part)
-            part = next((name for name in sorted(os.listdir(current))
-                         if unicodedata.normalize("NFC", name) == wanted), part)
+        try:
+            names = os.listdir(current)
+        except OSError:                         # not there (yet), or not a folder
+            names = []
+        if part not in names:
+            wanted = _fold(part)
+            part = next((name for name in sorted(names) if _fold(name) == wanted), part)
         parts.append(part)
         current = current / part
     return "/".join(parts)
@@ -261,6 +269,18 @@ def _stuck_save(user, rel):
 
 
 def flush_outbox(user):
+    """Send the owner's queued offline note saves (see ``_flush_outbox``). They are the owner's own
+    writes whoever triggers the flush — e.g. a task tool of the MCP connector syncing the tasks
+    note — so a caller's ``CHANGE_GUARD`` does not apply to them."""
+    from . import vault_writer
+    guard = vault_writer.CHANGE_GUARD.set(None)
+    try:
+        return _flush_outbox(user)
+    finally:
+        vault_writer.CHANGE_GUARD.reset(guard)
+
+
+def _flush_outbox(user):
     """Send queued offline note saves in order; a save whose base changed becomes a conflict copy.
 
     Offline / locked → stop and keep everything (retried later). Any other failure marks the row
@@ -590,7 +610,9 @@ def edit_note(user, rel, edits, base_sha):
             raise NoteConflict(current, sha(current), "")
         text = current
         for number, (old, new) in enumerate(edits, 1):
-            count = len(re.findall(f"(?={re.escape(old)})", text))          # overlapping matches count too
+            count, at = 0, text.find(old)                   # overlapping matches count too («aa» in «aaa» = 2)
+            while at >= 0:
+                count, at = count + 1, text.find(old, at + 1)
             if count != 1:
                 raise NoteError(f"edit {number}: old_text occurs {count} times in the note (must be exactly once); "
                                 "nothing was written.")
@@ -642,24 +664,17 @@ def _relink(text, old_rel, new_rel, bare_names=True):
     return pattern.sub(lambda m: m.group(1) + lookup[m.group(2).casefold()] + m.group(3), text)
 
 
-def _case_clash(root, rel, new_rel):
-    """An existing note (other than ``rel``) whose path differs from ``new_rel`` only by letter case:
-    two files on the Linux server, one colliding file in a Windows / macOS clone."""
-    def key(path):
-        return unicodedata.normalize("NFC", path).casefold()
-    return next((other for other, _full in _walk_md(Path(root)) if other != rel and key(other) == key(new_rel)), None)
-
-
 def _rename_plan(root, rel, new_rel):
     """(source and target as spelled on disk, their paths, {note: text with rewritten links})."""
-    asked = rel
+    asked, wanted = rel, new_rel
     (rel, src), (new_rel, dst) = note_on_disk(root, rel), note_on_disk(root, new_rel)
+    if new_rel == rel:                  # only the case / normalisation of the note's own name changes
+        new_rel = str(PurePosixPath(rel).with_name(PurePosixPath(wanted).name))
+        dst = md_path(root, new_rel)
     if not src.exists():
         raise NoteError("Заметка не найдена.", status=404)
-    if dst.exists():
+    if dst.exists():                    # also a name that differs from an existing note only by case (disk_rel)
         raise NoteError("Заметка с таким именем уже есть.")
-    if _case_clash(root, rel, new_rel):
-        raise NoteError("Заметка с таким именем уже есть (отличается только регистром букв).")
     updates = {}
     files = list(_walk_md(root))
     stem = PurePosixPath(rel).stem.casefold()
@@ -673,9 +688,9 @@ def _rename_plan(root, rel, new_rel):
     return rel, src, new_rel, dst, updates
 
 
-def rename_note(user, rel, new_rel, preview=False, base_sha=None, guard=None):
-    """Rename / move with link update in one commit. ``guard(affected)`` (the caller's rights check)
-    runs under the vault lock on the freshly pulled state, before anything is written."""
+def rename_note(user, rel, new_rel, preview=False, base_sha=None):
+    """Rename / move with link update in one commit. (A caller with limited rights is checked by
+    ``vault_writer.CHANGE_GUARD`` on every note this really changes, relinked ones included.)"""
     rel, new_rel = _norm(rel), unicodedata.normalize("NFC", _norm(new_rel))      # new names are always NFC (R4.5)
     for r in (rel, new_rel):
         md_path(Path("/tmp/vault-check"), r)
@@ -688,8 +703,6 @@ def rename_note(user, rel, new_rel, preview=False, base_sha=None, guard=None):
     def operation(root):
         source, src, target, dst, updates = _rename_plan(root, rel, new_rel)
         _check_base(src, rel, base_sha)
-        if guard:
-            guard(sorted(updates))
         dst.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dst)
         for other, text in updates.items():

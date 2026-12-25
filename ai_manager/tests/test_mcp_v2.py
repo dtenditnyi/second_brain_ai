@@ -437,18 +437,110 @@ def test_move_note_refuses_a_target_that_differs_from_an_existing_note_only_by_c
     assert files(remote) == before
 
 
-def test_case_clash_check_is_about_other_notes_only():
-    """Changing the case of the note's own name stays a normal rename (checked without a file system:
-    Windows, where the tests run, treats both spellings as one file)."""
-    import tempfile
-    from pathlib import Path
-    with tempfile.TemporaryDirectory() as root:
-        (Path(root) / "a").mkdir()
-        (Path(root) / "a" / "Note.md").write_text("x", encoding="utf-8")
-        (Path(root) / "a" / "Other.md").write_text("[[Note]]", encoding="utf-8")
-        assert notes_service._case_clash(root, "a/Note.md", "a/note.md") is None
-        assert notes_service._case_clash(root, "a/Note.md", "A/OTHER.md") == "a/Other.md"
-        assert notes_service._case_clash(root, "a/Note.md", "b/Note.md") is None
+def test_names_resolve_like_obsidian_whatever_the_file_system(tmp_path):
+    """notes_service.disk_rel decides by the directory listing, not by the file system's own case rules:
+    the Linux server must behave like the owner's Windows clone (where the tests run)."""
+    (tmp_path / "Maps" / "Sub").mkdir(parents=True)
+    (tmp_path / "Maps" / "Note.md").write_text("x", encoding="utf-8")
+    nfd = unicodedata.normalize("NFD", "Йод.md")
+    (tmp_path / "Maps" / nfd).write_text("x", encoding="utf-8")
+    resolve = lambda rel: notes_service.disk_rel(tmp_path, rel)
+    assert resolve("Maps/Note.md") == "Maps/Note.md"
+    assert resolve("maps/NOTE.md") == "Maps/Note.md"                 # a «new» name that is an existing note
+    assert resolve("MAPS/sub/New.md") == "Maps/Sub/New.md"           # a new note adopts the existing folders
+    assert resolve("maps/йод.md") == f"Maps/{nfd}"                   # NFD on disk, other case in the request
+    assert resolve("Other/New.md") == "Other/New.md"                 # really new: as given
+    assert resolve("Maps/Note.md/x.md") == "Maps/Note.md/x.md"       # a file is not a folder
+
+
+def test_create_and_move_cannot_make_a_case_twin_of_a_note_or_folder(owner, ctx, remote, tmp_path):
+    """Round-2 review: `second brain.md` next to `Second Brain.md` is fine on the Linux server, but in the
+    owner's Windows clone the pull would put the new text into the existing note."""
+    before = files(remote)
+    assert "уже есть" in tool_error(mcp_server.create_note, "second brain", ctx=ctx, folder="01 - Projects/🚀 Активные")
+    assert "уже есть" in tool_error(mcp_server.create_note, "SECOND BRAIN", ctx=ctx, folder="01 - projects/🚀 активные",
+                                    content=DAILY)
+    assert files(remote) == before
+    made = mcp_server.create_note("Новая", ctx=ctx, folder="01 - projects")
+    assert made["path"] == "01 - Projects/Новая.md" and made["path"] in files(remote)
+    moved = mcp_server.move_note(made["path"], "00 - maps of content/Новая.md", ctx=ctx)
+    assert moved["path"] == "00 - Maps of content/Новая.md"
+    narrow = Ctx(ApiToken.create_for(owner, name="c", scopes=["claude"], write_paths=["05 - Fleeting"])[1])
+    mcp_server.create_note("Первая", ctx=narrow, folder="05 - Fleeting")
+    assert mcp_server.create_note("Узкая", ctx=narrow, folder="05 - FLEETING")["path"] == "05 - Fleeting/Узкая.md"
+    assert not [name for name in files(remote) if name.startswith(("01 - projects", "00 - maps", "05 - FLEETING"))]
+
+
+SECRET = "02 - Areas/Счёт Йод"                  # «ё», «Й» differ between NFC and NFD
+
+
+@pytest.mark.parametrize("spell", [lambda text: unicodedata.normalize("NFD", text), str.upper, str.lower,
+                                   lambda text: unicodedata.normalize("NFD", text).upper()])
+def test_read_only_folder_in_nfd_or_another_case(owner, ctx, settings, remote, tmp_path, spell):
+    budget = f"{SECRET}/Бюджет.md"
+    push(remote, tmp_path, budget, "# Бюджет\n\nзарплата\n")
+    settings.MCP_READONLY_FOLDERS = [SECRET]
+    sha, variant = notes_service.sha("# Бюджет\n\nзарплата\n"), spell(budget)[:-3] + ".md"
+    assert variant != budget
+    for attempt in (lambda: mcp_server.edit_note(variant, [{"old_text": "зарплата", "new_text": "x"}], sha, ctx=ctx),
+                    lambda: mcp_server.append_to_note(variant, "x", ctx=ctx),
+                    lambda: mcp_server.update_note(variant, "x", sha, ctx=ctx),
+                    lambda: mcp_server.move_note(variant, "05 - Fleeting/Б.md", ctx=ctx),
+                    lambda: mcp_server.move_note(NOTE, variant[:-3] + " 2.md", ctx=ctx),
+                    lambda: mcp_server.archive_note(variant, ctx=ctx),
+                    lambda: mcp_server.create_note("Новая", ctx=ctx, folder=spell(SECRET))):
+        assert "read-only" in tool_error(attempt)
+    assert [name for name in files(remote) if "Areas" in name] == [budget]
+    assert vh.remote_file(remote, budget, tmp_path) == "# Бюджет\n\nзарплата\n"
+
+
+def test_owner_queued_site_saves_are_not_blocked_by_claudes_rights(owner, ctx, settings, remote, tmp_path):
+    """Task tools re-read the tasks note first; that sync also sends the OWNER's offline saves from the site.
+    They are not Claude's writes: a read-only folder must neither block them nor fail the task tool."""
+    from core.models import VaultOutbox
+    mcp_server.tasks_list(ctx=ctx)
+    settings.MCP_READONLY_FOLDERS = ["02 - Areas/Финансы"]
+    VaultOutbox.objects.create(user=owner, kind="note", op={"op": "save", "path": "02 - Areas/Финансы/Бюджет.md",
+                                                            "content": "сохранено владельцем офлайн\n", "base_sha": None})
+    assert mcp_server.task_update("t7k2m9", ctx=ctx, priority="low")["task"]["priority"] == "low"
+    assert vh.remote_file(remote, "02 - Areas/Финансы/Бюджет.md", tmp_path) == "сохранено владельцем офлайн\n"
+    assert not VaultOutbox.objects.filter(user=owner).exists()
+    assert "read-only" in tool_error(mcp_server.append_to_note, "02 - Areas/Финансы/Бюджет.md", "x", ctx=ctx)
+
+
+def test_new_write_tools_are_rate_limited_and_journaled(owner, ctx, settings, remote):
+    from core.models import McpCallLog
+    sha = mcp_server.read_note(NOTE, ctx=ctx)["sha"]
+    settings.MCP_RATE_LIMIT_PER_MINUTE = 1
+    before = commits(remote)
+    for attempt in (lambda: mcp_server.edit_note(NOTE, [{"old_text": "Аудит", "new_text": "x"}], sha, ctx=ctx),
+                    lambda: mcp_server.move_note(NOTE, "05 - Fleeting/SB.md", ctx=ctx),
+                    lambda: mcp_server.task_update("t7k2m9", ctx=ctx, status="done")):
+        assert "Rate limit" in tool_error(attempt)
+    assert commits(remote) == before
+    assert sorted(McpCallLog.objects.filter(detail="rate_limited").values_list("tool", flat=True)) == [
+        "edit_note", "move_note", "task_update"]
+
+
+def test_edit_note_is_fast_on_a_big_note_with_a_long_fragment(owner, ctx, remote, tmp_path):
+    """The match count was quadratic (23 s for this input) while the vault lock was held."""
+    import time
+    rel, text = "05 - Fleeting/Длинная.md", "a" * 300_000 + "\n"
+    push(remote, tmp_path, rel, text)
+    started = time.monotonic()
+    message = tool_error(mcp_server.edit_note, rel, [{"old_text": "a" * 150_000 + "b", "new_text": "x"}],
+                         notes_service.sha(text), ctx=ctx)
+    assert "0 times" in message and time.monotonic() - started < 8
+
+
+def test_file_system_errors_and_temporary_task_ids_get_a_usable_message(owner, ctx, remote):
+    before = files(remote)
+    message = refused(mcp_server.create_note, "Заметка", ctx=ctx, folder="a" * 300)
+    assert "file system" in message or "Недопустим" in message
+    assert files(remote) == before
+    mcp_server.tasks_list(ctx=ctx)
+    assert "tasks_list again" in tool_error(mcp_server.task_update, "db-999999", ctx=ctx, status="done")
+    assert tool_error(mcp_server.task_complete, "nope00", ctx=ctx) == "Задачи nope00 нет."        # as on main
 
 
 VARIANTS = ["02 - Areas/Финансы/Бюджет.md", "02 - areas/ФИНАНСЫ/Бюджет.md", " 02 - Areas/Финансы/Бюджет.md",

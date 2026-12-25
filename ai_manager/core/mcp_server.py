@@ -211,9 +211,13 @@ def _message(error):
     if isinstance(error, (notes_service.NoteError, tasks_service.TaskSyncError, ValueError)):
         return str(error)
     if isinstance(error, VaultError):
-        if error.kind == "offline":         # the site's own text promises a queue; this connector has none
+        if error.kind == "offline":         # the site's own text promises a queue; note writes of the connector have none
             return "Vault unavailable (offline): GitHub cannot be reached, nothing was written. Retry later."
         return f"Vault unavailable ({error.kind}): {error.message}"
+    if isinstance(error, OSError):          # a 300-character name, a «folder» that is a file…
+        logger.warning("MCP tool hit a file system error: %s (errno %s).", type(error).__name__, error.errno)
+        return (f"The file system refused this path ({error.strerror or type(error).__name__}): too long, "
+                "or a part of it is a file? Nothing was written.")
     return None
 
 
@@ -330,6 +334,8 @@ def list_notes(ctx: Context, folder: str = "", recent: bool = False, limit: int 
         from . import notes_service, vault_index
         base = _clean(folder, md=False)
         _pull(token.user)
+        if base:                            # the folder as it is spelled on disk (NFD names, other capitals)
+            base = notes_service.disk_rel(vault_index.user_root(token.user), base)
         n = _limit(limit, 1, 200)
         if recent:
             notes = sorted((x for x in vault_index.notes_of(token.user)
@@ -380,10 +386,8 @@ def create_note(title: str, ctx: Context, folder: str = "", content: str = "", t
         if aliases is not None and (not isinstance(aliases, list) or len(aliases) > 10 or not all(
                 isinstance(a, str) and a.strip() and not re.search(r"[\[\]{}\r\n]", a) for a in aliases)):
             raise ToolError("aliases: up to 10 non-empty strings without [ ] { } or line breaks.")
-        where = _clean(folder, md=False)
-        check_writable(token, f"{where}/{clean_title}.md" if where else f"{clean_title}.md")   # the path as it is written
         path = notes_service.create_note(
-            token.user, folder=where, title=clean_title, tags=list(tags or []), content=text,
+            token.user, folder=_clean(folder, md=False), title=clean_title, tags=list(tags or []), content=text,
             moc=str(moc or "").strip() or None, note_type=note_type, status=status, aliases=aliases,
             as_is=True, dedupe=True)
         if ready and tags:                  # an old-style call: still works, the note's own frontmatter wins
@@ -460,15 +464,11 @@ def edit_note(path: str, edits: list[Edit], base_sha: str, ctx: Context) -> dict
 
 def _move(token, src, target, base_sha):
     """Rename through the service. It rewrites links in other notes: each of them must be writable
-    too — checked under the vault lock, on the state that is written."""
+    too — the write guard set in ``_call`` checks every note the rename really changes."""
     from . import notes_service, tasks_service
     if _within(src, [tasks_service.tasks_note_path(token.user)]):       # the site would silently start an empty one
         raise ToolError("This is the tasks note (Settings → tasks note path): it cannot be moved or archived from here.")
-
-    def guard(affected):
-        for rel in affected:
-            check_writable(token, rel)
-    return notes_service.rename_note(token.user, src, target, base_sha=base_sha or None, guard=guard)
+    return notes_service.rename_note(token.user, src, target, base_sha=base_sha or None)
 
 
 @mcp.tool(annotations=WRITE)
@@ -534,17 +534,16 @@ def tasks_list(ctx: Context, status: Literal["open", "done", "all"] = "open", li
 
 
 def _fresh_task(token, task_id):
-    """The task by its id after re-reading the tasks note: the cache may be older than an edit made in
-    Obsidian. The sync also sends the owner's own queued site saves — those are not Claude's writes,
-    so the token's write guard is lifted for it."""
-    from . import tasks_service, vault_writer
-    from .api_v1 import _find_task
-    guard = vault_writer.CHANGE_GUARD.set(None)
+    """The task by its id after re-reading the tasks note: the cache may be older than an edit made in Obsidian."""
+    from . import tasks_service
+    from .api_v1 import ApiError, _find_task
+    tasks_service.sync_tasks(token.user, force=True)
     try:
-        tasks_service.sync_tasks(token.user, force=True)
-    finally:
-        vault_writer.CHANGE_GUARD.reset(guard)
-    return _find_task(token.user, task_id)
+        return _find_task(token.user, task_id)
+    except ApiError as error:
+        if str(task_id).startswith("db-"):      # a task without 🆔 got one with the first write to the note
+            raise ToolError(f"{error.message} Ids like db-N are temporary: call tasks_list again.") from None
+        raise
 
 
 def _tasks_note(ctx):

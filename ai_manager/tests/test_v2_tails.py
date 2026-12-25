@@ -288,6 +288,29 @@ def test_nfd_named_note_and_folder_through_the_service_layer(vuser, remote, tmp_
     assert [name for name in tree(remote) if "ога" in name] == ["05 - Fleeting/Йога.md"]
 
 
+def test_links_in_either_spelling_follow_a_note_stored_under_an_nfd_name(vuser, remote, tmp_path):
+    from core import notes_service
+    ios = vh.clone(remote, tmp_path / "ios")
+    vh.commit_and_push(ios, f"05 - Fleeting/{NFD_NAME}.md", "# Йога\n")
+    vh.commit_and_push(ios, "05 - Fleeting/Ссылки.md",
+                       f"[[{NFC_NAME}]] и [[{NFD_NAME}]] и [[05 - Fleeting/{NFD_NAME}|так]] и [[05 - fleeting/{NFC_NAME}]]\n")
+    out = notes_service.rename_note(vuser, f"05 - Fleeting/{NFC_NAME}.md", "05 - Fleeting/Растяжка.md")
+    assert out == {"path": "05 - Fleeting/Растяжка.md", "updated": ["05 - Fleeting/Ссылки.md"]}
+    assert vh.remote_file(remote, "05 - Fleeting/Ссылки.md", tmp_path) == (
+        "[[Растяжка]] и [[Растяжка]] и [[05 - Fleeting/Растяжка|так]] и [[05 - Fleeting/Растяжка]]\n")
+
+
+def test_mcp_list_notes_finds_a_folder_stored_under_an_nfd_name(owner, raw, remote, tmp_path):
+    from core import mcp_server
+    from tests.test_mcp_connector import Ctx
+    inside = f"05 - Fleeting/{NFD_NAME}/Внутри.md"
+    vh.commit_and_push(vh.clone(remote, tmp_path / "ios"), inside, "# x\n")
+    assert mcp_server.list_notes(ctx=Ctx(raw), folder=f"05 - fleeting/{NFC_NAME}")["notes"] == [inside]
+    recent = mcp_server.list_notes(ctx=Ctx(raw), folder=f"05 - Fleeting/{NFC_NAME}", recent=True)
+    assert [row["path"] for row in recent["recent"]] == [inside]
+    assert "not found" in pytest.raises(mcp_server.ToolError, mcp_server.list_notes, ctx=Ctx(raw), folder="нет такой").value.args[0]
+
+
 # --------------------------------------------------------------------------- Б7 Dataview: one time budget per note
 
 BLOCK = "```dataview\nLIST FROM #planning\n```\n"
