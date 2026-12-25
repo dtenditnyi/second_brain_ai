@@ -1,0 +1,66 @@
+{% extends 'base.html' %}
+{% load static sudoku_tags %}
+
+{% block title %}Second Brain - Судоку{% endblock %}
+{% block mobile_title %}Судоку{% endblock %}
+
+{% block content %}
+<!-- The board. The grid itself comes from the JSON API; hint controls are rendered only for enabled kinds. -->
+<link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
+<main id="sdk-root" class="sdk-page" data-game="{{ game.pk }}" data-api="{% url 'sudoku_api_game' game.pk %}" data-home="{% url 'sudoku_home' %}">
+  <div id="sdk-top" class="sdk-top">
+    <span id="sdk-level" class="badge badge-accent">{{ level_name }}</span>
+    {% if hint_menu %}
+    <div class="relative">
+      <button type="button" id="sdk-hints-btn" class="btn btn-ghost btn-sm" aria-haspopup="menu" aria-expanded="false" aria-controls="sdk-hints-menu">Подсказки</button>
+      <div id="sdk-hints-menu" class="sdk-menu hidden" role="menu" aria-label="Подсказки">
+        {% for kind, label in hint_menu %}<button type="button" role="menuitem" class="sdk-menu-item" data-hint="{{ kind }}">{{ label }}</button>{% endfor %}
+        <p id="sdk-hints-offline" class="hidden px-3 py-2 text-xs text-soft">Нет сети — подсказки недоступны</p>
+      </div>
+    </div>
+    {% endif %}
+    <span class="flex-1"></span>
+    <span id="sdk-timer" class="font-mono text-fg tabular-nums" role="timer" aria-label="Время партии">0:00</span>
+    <button type="button" id="sdk-pause" class="icon-btn" aria-label="Пауза"><svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"></rect><rect x="14" y="5" width="4" height="14" rx="1"></rect></svg></button>
+    <div class="relative">
+      <button type="button" id="sdk-menu-btn" class="icon-btn" aria-label="Меню партии" aria-haspopup="menu" aria-expanded="false" aria-controls="sdk-menu"><svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="12" cy="19" r="2"></circle></svg></button>
+      <div id="sdk-menu" class="sdk-menu sdk-menu-right hidden" role="menu" aria-label="Меню партии">
+        <a role="menuitem" class="sdk-menu-item" id="sdk-new-game" href="{% url 'sudoku_home' %}">Новая игра</a>
+        <button type="button" role="menuitem" class="sdk-menu-item text-danger" id="sdk-give-up">Сдаться</button>
+      </div>
+    </div>
+  </div>
+  <div class="sdk-info">
+    <span id="sdk-assisted" class="badge badge-warning{% if not game.assisted %} hidden{% endif %}">с подсказками</span>
+    <p id="sdk-msg" class="sdk-msg" role="status" aria-live="polite">{% if modes %}<span id="sdk-modes" class="sdk-modes" title="Включено: {{ modes|join:", " }}">Вкл.: {{ modes|join:", " }}</span>{% endif %}<span id="sdk-msg-text"></span></p>
+  </div>
+
+  <div class="sdk-board-wrap">
+    <div id="sdk-board" class="sdk-board" role="grid" aria-label="Поле судоку">
+      {% for i in cells %}<button type="button" class="sdk-cell" data-cell="{{ i }}" role="gridcell" tabindex="-1"></button>{% endfor %}
+    </div>
+    <div id="sdk-paused" class="sdk-cover hidden">
+      <p class="text-lg font-semibold text-fg">Пауза</p>
+      <button type="button" id="sdk-resume" class="btn btn-solid min-h-11">Продолжить</button>
+    </div>
+    <div id="sdk-done" class="sdk-cover hidden">
+      <p class="text-xl font-bold text-fg">Решено!</p>
+      <p id="sdk-done-time" class="text-soft tabular-nums"></p>
+      <a id="sdk-done-link" class="btn btn-solid min-h-11" href="{% url 'sudoku_home' %}">К списку партий</a>
+    </div>
+  </div>
+
+  <div class="sdk-controls">
+    <div id="sdk-actions" class="sdk-actions">
+      <button type="button" id="sdk-undo" class="sdk-action"><span aria-hidden="true">↶</span><span>Отменить</span></button>
+      <button type="button" id="sdk-redo" class="sdk-action"><span aria-hidden="true">↷</span><span>Вернуть</span></button>
+      <button type="button" id="sdk-erase" class="sdk-action"><span aria-hidden="true">⌫</span><span>Стереть</span></button>
+      <button type="button" id="sdk-notes" class="sdk-action" aria-pressed="false"><span aria-hidden="true">✎</span><span>Заметки <b id="sdk-notes-state">ВЫКЛ</b></span></button>
+    </div>
+    <div id="sdk-pad" class="sdk-pad" role="group" aria-label="Цифры">
+      {% for d in digits %}<button type="button" class="sdk-digit" data-digit="{{ d }}" aria-label="Цифра {{ d }}"><span>{{ d }}</span><span class="sdk-left" data-left="{{ d }}"></span></button>{% endfor %}
+    </div>
+  </div>
+</main>
+<script src="{% sudoku_asset 'js/sudoku_game.js' %}"></script>
+{% endblock %}

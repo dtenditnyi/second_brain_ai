@@ -17,3 +17,55 @@ class SudokuPuzzle(models.Model):
 
     def __str__(self):
         return f"{self.get_level_display()} #{self.pk}"
+
+
+class SudokuSettings(models.Model):
+    """Hints are off by default. A kind works only when both the main switch and its own flag are on."""
+    user = models.OneToOneField("auth.User", on_delete=models.CASCADE, related_name="sudoku_settings")
+    hints_enabled = models.BooleanField(default=False)
+    highlight_errors = models.BooleanField(default=False)
+    check_board = models.BooleanField(default=False)
+    reveal_cell = models.BooleanField(default=False)
+    next_step = models.BooleanField(default=False)
+    auto_notes = models.BooleanField(default=False)
+    auto_remove_notes = models.BooleanField(default=False)
+
+
+class SudokuGame(models.Model):
+    STATUS_CHOICES = [("active", "Идёт"), ("paused", "Пауза"), ("completed", "Решена"), ("abandoned", "Брошена")]
+    UNFINISHED = ("active", "paused")
+
+    user = models.ForeignKey("auth.User", on_delete=models.CASCADE, related_name="sudoku_games")
+    puzzle = models.OneToOneField(SudokuPuzzle, on_delete=models.PROTECT)       # a puzzle is never given twice
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="active", db_index=True)
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    active_ms = models.BigIntegerField(default=0)                               # play time without pauses
+    state = models.JSONField(default=dict)                                      # always = replay of the events
+    settings = models.JSONField(default=dict)                                   # hint flags at the start: history only
+    assisted = models.BooleanField(default=False)                               # a hint was used
+    last_seq = models.IntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user"], condition=models.Q(status__in=["active", "paused"]),
+                                               name="sudoku_one_unfinished_game")]
+
+    @property
+    def finished(self):
+        return self.status not in self.UNFINISHED
+
+
+class SudokuEvent(models.Model):
+    """One action of the player. Rows are only ever added."""
+    game = models.ForeignKey(SudokuGame, on_delete=models.CASCADE, related_name="events")
+    seq = models.IntegerField()
+    t_ms = models.BigIntegerField()
+    type = models.CharField(max_length=12)
+    cell = models.SmallIntegerField(null=True, blank=True)
+    digit = models.SmallIntegerField(null=True, blank=True)
+    payload = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["game", "seq"], name="sudoku_event_seq")]
+        ordering = ["seq"]

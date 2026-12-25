@@ -28,7 +28,7 @@ def load_pool(path=POOL_FILE):
 
 def free_puzzles():
     """Puzzles nobody has been given yet."""
-    return SudokuPuzzle.objects.all()
+    return SudokuPuzzle.objects.filter(sudokugame__isnull=True)
 
 
 def free_counts():

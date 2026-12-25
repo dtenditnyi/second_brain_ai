@@ -21,6 +21,7 @@
                 <li><button type="button" data-open-switcher class="{{ base }} {{ off }} w-full text-left"><span aria-hidden="true">🔎</span> Поиск <kbd class="ml-auto text-xs text-muted">Ctrl K</kbd></button></li>
                 <li><a href="{% url 'chat' %}" class="{{ base }} {% if active == 'ai-chat' %}{{ on }}{% else %}{{ off }}{% endif %}"{% if active == 'ai-chat' %} aria-current="page"{% endif %}><span aria-hidden="true">✨</span> AI Chat</a></li>
                 <li><a href="{% url 'tasks' %}" class="{{ base }} {% if active == 'tasks' %}{{ on }}{% else %}{{ off }}{% endif %}"{% if active == 'tasks' %} aria-current="page"{% endif %}><span aria-hidden="true">✅</span> Tasks</a></li>
+                <li><a href="{% url 'sudoku_home' %}" class="{{ base }} {% if active == 'sudoku' %}{{ on }}{% else %}{{ off }}{% endif %}"{% if active == 'sudoku' %} aria-current="page"{% endif %}><span aria-hidden="true">🔢</span> Судоку</a></li>
                 <li><a href="{% url 'settings' %}" class="{{ base }} {% if active == 'settings' %}{{ on }}{% else %}{{ off }}{% endif %}"{% if active == 'settings' %} aria-current="page"{% endif %}><span aria-hidden="true">⚙️</span> Settings</a></li>
                 {% endwith %}
                 {% if request.user.is_superuser %}

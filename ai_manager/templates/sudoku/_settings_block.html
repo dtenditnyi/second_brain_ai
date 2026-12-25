@@ -1,0 +1,21 @@
+{% load static %}
+<!-- Sudoku: hints are off by default; nothing else about sudoku is configured here. -->
+<section class="glass-card card p-5 sm:p-6" aria-labelledby="sudoku-settings-title" id="sudoku-settings">
+  <h2 id="sudoku-settings-title" class="text-xl font-semibold text-fg mb-2 flex items-center gap-2"><span aria-hidden="true">🔢</span> Судоку</h2>
+  <p class="field-hint mb-4">Подсказки выключены по умолчанию. Вид работает, только когда включён и главный переключатель,
+    и его галочка. Партия, где использована подсказка, помечается «с подсказками» и считается отдельно.</p>
+  <label class="flex items-center gap-3 min-h-11 font-semibold text-fg">
+    <input type="checkbox" name="hints_enabled" class="w-5 h-5 accent-[var(--active-accent)]" {% if row.hints_enabled %}checked{% endif %}>
+    Подсказки включены
+  </label>
+  <fieldset id="sudoku-kinds" class="mt-2 flex flex-col gap-1 pl-1 border-l-2 border-line">
+    <legend class="sr-only">Виды подсказок</legend>
+    {% for name, label, hint, on in kinds %}
+    <label class="flex items-start gap-3 min-h-11 py-1.5 pl-3">
+      <input type="checkbox" name="{{ name }}" class="w-5 h-5 mt-0.5 shrink-0 accent-[var(--active-accent)]" {% if on %}checked{% endif %}>
+      <span><span class="text-fg">{{ label }}</span><br><span class="text-sm text-muted">{{ hint }}</span></span>
+    </label>
+    {% endfor %}
+  </fieldset>
+  <p id="sudoku-settings-msg" class="text-sm mt-2 min-h-5" aria-live="polite"></p>
+</section>

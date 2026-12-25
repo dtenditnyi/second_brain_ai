@@ -1,0 +1,64 @@
+{% extends 'base.html' %}
+{% load static sudoku_tags %}
+
+{% block title %}Second Brain - Судоку{% endblock %}
+{% block mobile_title %}Судоку{% endblock %}
+
+{% block content %}
+<!-- Sudoku home: continue, pick a level (the level is chosen here, not in the settings), history. -->
+<link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
+<main class="px-4 py-6 sm:p-8 lg:p-12 max-w-3xl mx-auto w-full">
+  <header class="mb-6">
+    <h1 class="text-2xl sm:text-3xl font-bold text-fg mb-2">Судоку</h1>
+    <p class="text-soft">Выберите сложность и играйте. Каждая партия записывается целиком.</p>
+  </header>
+
+  {% if error %}<p class="alert alert-warning mb-6" role="alert">{{ error }}</p>{% endif %}
+
+  {% if current %}
+  <section class="glass-card card p-5 mb-6 flex flex-wrap items-center gap-3" aria-labelledby="sdk-continue-title">
+    <div class="flex-1 min-w-40">
+      <h2 id="sdk-continue-title" class="text-lg font-semibold text-fg">Незаконченная партия</h2>
+      <p class="text-sm text-muted">{{ current.puzzle.get_level_display }} · {{ current.active_ms|sdk_time }}</p>
+    </div>
+    <a id="sdk-continue" class="btn btn-solid min-h-11" href="{% url 'sudoku_game' current.pk %}">Продолжить</a>
+  </section>
+  {% endif %}
+
+  <section class="glass-card card p-5 mb-6" aria-labelledby="sdk-levels-title">
+    <h2 id="sdk-levels-title" class="text-lg font-semibold text-fg mb-3">Новая игра</h2>
+    <div id="sdk-levels" class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+      {% for level in levels %}
+      <form method="post" action="{% url 'sudoku_new' %}"{% if current %} data-confirm="Начать новую игру? Незаконченная партия будет брошена."{% endif %}>
+        {% csrf_token %}
+        <input type="hidden" name="level" value="{{ level.id }}">
+        {% if current %}<input type="hidden" name="confirm" value="{{ current.pk }}">{% endif %}
+        <button type="submit" class="btn btn-primary w-full min-h-11" data-level="{{ level.id }}">{{ level.name }}</button>
+      </form>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="glass-card card p-5" aria-labelledby="sdk-history-title">
+    <div class="flex flex-wrap items-center gap-3 mb-3">
+      <h2 id="sdk-history-title" class="text-lg font-semibold text-fg flex-1">История партий</h2>
+    </div>
+    {% if history %}
+    <ul id="sdk-history" class="flex flex-col divide-y divide-line">
+      {% for item in history %}
+      <li class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm" data-game="{{ item.pk }}">
+        <span class="text-muted tabular-nums">{{ item.finished_at|sdk_local|date:"d.m.Y H:i" }}</span>
+        <span class="text-fg font-semibold">{{ item.puzzle.get_level_display }}</span>
+        <span class="badge {% if item.status == 'completed' %}badge-success{% else %}badge-muted{% endif %}">{{ item.get_status_display }}</span>
+        <span class="text-soft tabular-nums">{{ item.active_ms|sdk_time }}</span>
+        {% if item.assisted %}<span class="badge badge-warning">с подсказками</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-muted">Законченных партий пока нет.</p>
+    {% endif %}
+  </section>
+</main>
+<script src="{% sudoku_asset 'js/sudoku_home.js' %}"></script>
+{% endblock %}
