@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from django.conf import settings as dj_settings
 from django.utils import timezone
 
+from . import frontmatter as fm
 from . import tasks_md
 from .vault_writer import UnsafePath, VaultError, safe_path, vault_apply, vault_read
 
@@ -367,19 +368,63 @@ def render_template(text, title, today):
     return _TP_TITLE.sub(title, text)
 
 
-def default_note(title, tags, today, content="", moc=DEFAULT_MOC):
-    tag_list = ", ".join(tags)
-    body = (f"---\ntags: [{tag_list}]\ntype: note\nstatus: active\ndate: {today.isoformat()}\naliases: []\n---\n"
-            f"# {title}\n\n")
+def default_note(title, tags, today, content="", moc=DEFAULT_MOC, note_type="note", status="active", aliases=(),
+                 dedupe=False):
+    """The vault's standard note. ``dedupe``: an H1 that opens ``content`` and a «🔗 …» line that ends
+    it are kept instead of adding the title / MOC line a second time."""
+    lines = [line for line in content.splitlines() if line.strip()] if dedupe else []
+    has_h1 = bool(lines) and lines[0].startswith("# ")
+    has_moc = bool(lines) and lines[-1].lstrip().startswith("🔗")
+    body = (f"---\ntags: [{', '.join(tags)}]\ntype: {note_type}\nstatus: {status}\ndate: {today.isoformat()}\n"
+            f"aliases: {fm.render_value(list(aliases))}\n---\n")
+    if has_h1:
+        content = content.lstrip("\n")
+    else:
+        body += f"# {title}\n\n"
     if content:
         body += content.rstrip() + "\n\n"
-    return body + f"🔗 [[{moc or DEFAULT_MOC}]]\n"
+    return body.rstrip("\n") + "\n" if has_moc else body + f"🔗 [[{moc or DEFAULT_MOC}]]\n"
 
 
-def create_note(user, folder, title, template=None, tags=None, moc=None, content="", today=None):
-    """Create ``<folder>/<title>.md`` (optionally from ``99 - Templates/<template>.md``)."""
+_HEADER_WORD = re.compile(r"[\w-]{1,40}")
+
+
+def _header_word(value, default, field):
+    value = str(value or "").strip() or default
+    if not _HEADER_WORD.fullmatch(value):
+        raise NoteError(f"{field}: одно слово до 40 символов (буквы, цифры, «-», «_»).")
+    return value
+
+
+def _ready_frontmatter_tags(content):
+    """Tags of a note that comes with its own frontmatter; NoteError unless the frontmatter is
+    closed and is a valid YAML mapping."""
+    import yaml
+    found = fm.split(content)
+    if found is None:
+        raise NoteError("content начинается с «---», но frontmatter не закрыт строкой «---».")
+    try:
+        meta = yaml.safe_load(found[0])
+    except yaml.YAMLError as error:
+        raise NoteError(f"frontmatter не разбирается как YAML: {getattr(error, 'problem', None) or 'ошибка'}.") from None
+    if meta is not None and not isinstance(meta, dict):
+        raise NoteError("frontmatter должен быть набором строк «ключ: значение».")
+    return fm.tags_of(meta or {})
+
+
+def create_note(user, folder, title, template=None, tags=None, moc=None, content="", today=None,
+                note_type=None, status=None, aliases=None, as_is=False, dedupe=False):
+    """Create ``<folder>/<title>.md`` (optionally from ``99 - Templates/<template>.md``).
+
+    ``as_is``: a ``content`` that opens with frontmatter is the whole note — checked (closed
+    frontmatter, allowed tags) and written unchanged. ``dedupe``: see ``default_note``.
+    """
     title = _validate_title(title)
     folder = _validate_folder(folder)
+    ready = as_is and content.startswith("---")
+    if ready:
+        tasks_md.validate_tags(_ready_frontmatter_tags(content))
+    note_type, status = _header_word(note_type, "note", "note_type"), _header_word(status, "active", "status")
     tags = tasks_md.validate_tags(tags or [])
     today = today or timezone.localdate()
     rel = f"{folder}/{title}.md" if folder else f"{title}.md"
@@ -400,8 +445,10 @@ def create_note(user, folder, title, template=None, tags=None, moc=None, content
                 text = text.rstrip("\n") + "\n\n" + content.rstrip() + "\n"
             if moc:
                 text = text.rstrip("\n") + f"\n\n🔗 [[{moc}]]\n"
+        elif ready:
+            text = content
         else:
-            text = default_note(title, tags, today, content, moc or DEFAULT_MOC)
+            text = default_note(title, tags, today, content, moc or DEFAULT_MOC, note_type, status, aliases or (), dedupe)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode("utf-8"))
         return [rel], rel
@@ -413,22 +460,104 @@ def create_note(user, folder, title, template=None, tags=None, moc=None, content
 
 # --------------------------------------------------------------------------- append (agent/API)
 
-def append_to_note(user, rel, text, message=None):
+def insert_before_moc(text, entry):
+    """Append, keeping a trailing «🔗 [[MOC]]» line last."""
+    body = text if text.endswith("\n") or not text else text + "\n"
+    lines = body.splitlines(keepends=True)
+    tail = len(lines)
+    while tail and not lines[tail - 1].strip():
+        tail -= 1
+    if tail and lines[tail - 1].lstrip().startswith("🔗"):
+        head = "".join(lines[: tail - 1]).rstrip("\n")
+        return (head + "\n" if head else "") + entry + "\n" + "".join(lines[tail - 1:])
+    return body + entry
+
+
+_ATX = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_FENCE_LINE = re.compile(r"^\s*(```|~~~)")
+
+
+def _append_under_heading(text, heading, entry):
+    """``text`` with ``entry`` at the end of the section that ``heading`` opens. The heading must
+    match exactly one heading of the note (by its text; by its level too when given as «## …»)."""
+    wanted = heading.strip()
+    level, name = len(wanted) - len(wanted.lstrip("#")), wanted.lstrip("#").strip()
+    lines = text.splitlines(keepends=True)
+    start = 0
+    if lines and lines[0].strip() == "---":            # «# …» inside the frontmatter is a YAML comment
+        start = next((i + 1 for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+    heads, fenced = [], False
+    for i in range(start, len(lines)):
+        if _FENCE_LINE.match(lines[i]):
+            fenced = not fenced
+        elif not fenced and (match := _ATX.match(lines[i].rstrip("\r\n"))):
+            heads.append((i, len(match.group(1)), match.group(2).strip()))
+    hits = [h for h in heads if h[2] == name and level in (0, h[1])]
+    if len(hits) != 1:
+        known = "; ".join("#" * depth + " " + title for _i, depth, title in heads[:40]) or "none"
+        raise NoteError(f"heading «{wanted}»: found {len(hits)} times in the note (must be exactly once); "
+                        f"nothing was written. Headings of the note: {known}")
+    at, depth, _ = hits[0]
+    end = next((i for i, lvl, _n in heads if i > at and lvl <= depth), len(lines))
+    section, rest = "".join(lines[:end]), "".join(lines[end:])
+    if not rest:
+        return insert_before_moc(section, entry)
+    return section.rstrip("\n") + "\n" + entry + "\n" + rest
+
+
+def append_to_note(user, rel, text, message=None, before_moc=False, heading=None):
+    """Append ``text`` to the very end; ``before_moc``: before a trailing «🔗 …» line;
+    ``heading``: at the end of that section (see ``_append_under_heading``)."""
     rel = _norm(rel)
     if not isinstance(text, str) or not text.strip():
         raise NoteError("Пустой текст.")
+    entry = text.rstrip("\n") + "\n"
 
     def operation(root):
         path = md_path(root, rel)
         current = _read(path)
         if current is None:
             raise NoteError("Заметка не найдена.", status=404)
-        new = current if current.endswith("\n") or not current else current + "\n"
-        new += text.rstrip("\n") + "\n"
+        if heading:
+            new = _append_under_heading(current, heading, entry)
+        elif before_moc:
+            new = insert_before_moc(current, entry)
+        else:
+            new = (current if current.endswith("\n") or not current else current + "\n") + entry
         path.write_bytes(new.encode("utf-8"))
         return [rel], rel
 
     result = vault_apply(user, operation, message or f"notes: append to {rel} via site")
+    _reindex(user, changed=[rel])
+    return result
+
+
+def edit_note(user, rel, edits, base_sha):
+    """Exact-text replacements ``[(old, new), …]`` applied in order, all or nothing. Every ``old``
+    must occur exactly once in the text at that moment. ``base_sha`` as in ``save_note``:
+    a note changed meanwhile → NoteConflict, nothing written. Returns {"sha": new sha}."""
+    rel = _norm(rel)
+
+    def operation(root):
+        path = md_path(root, rel)
+        current = _read(path)
+        if current is None:
+            raise NoteError("Заметка не найдена.", status=404)
+        if sha(current) != base_sha:
+            raise NoteConflict(current, sha(current), "")
+        text = current
+        for number, (old, new) in enumerate(edits, 1):
+            count = text.count(old)
+            if count != 1:
+                raise NoteError(f"edit {number}: old_text occurs {count} times in the note (must be exactly once); "
+                                "nothing was written.")
+            text = text.replace(old, new)
+        if text == current:
+            return [], {"sha": sha(text)}
+        path.write_bytes(text.encode("utf-8"))
+        return [rel], {"sha": sha(text)}
+
+    result = vault_apply(user, operation, f"notes: edit {rel} via site")
     _reindex(user, changed=[rel])
     return result
 
@@ -488,7 +617,9 @@ def _rename_plan(root, rel, new_rel):
     return src, dst, updates
 
 
-def rename_note(user, rel, new_rel, preview=False, base_sha=None):
+def rename_note(user, rel, new_rel, preview=False, base_sha=None, guard=None):
+    """Rename / move with link update in one commit. ``guard(affected)`` (the caller's rights check)
+    runs under the vault lock on the freshly pulled state, before anything is written."""
     rel, new_rel = _norm(rel), _norm(new_rel)
     for r in (rel, new_rel):
         md_path(Path("/tmp/vault-check"), r)
@@ -501,6 +632,8 @@ def rename_note(user, rel, new_rel, preview=False, base_sha=None):
     def operation(root):
         src, dst, updates = _rename_plan(root, rel, new_rel)
         _check_base(src, rel, base_sha)
+        if guard:
+            guard(sorted(new_rel if p == rel else p for p in updates))
         dst.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dst)
         changed = [rel, new_rel]

@@ -157,7 +157,8 @@ def test_create_append_update_with_conflict_check(owner, ctx, remote, tmp_path):
     assert vh.remote_file(remote, rel, tmp_path).count("Текст") == 1
     mcp_server.append_to_note(rel, "- ещё строка", ctx=ctx)
     note = mcp_server.read_note(rel, ctx=ctx)
-    assert note["content"].rstrip().endswith("- ещё строка")
+    # connector v2 (А2): appended text goes before the closing «🔗 …» line, which stays last
+    assert note["content"].endswith("Текст\n- ещё строка\n\n🔗 [[Главная (Home)]]\n")
 
     # meanwhile the owner edits the note in Obsidian (another clone pushes)
     phone = vh.clone(remote, tmp_path / "phone")
@@ -274,7 +275,8 @@ def test_real_sdk_client_over_http(server_url, raw, remote, tmp_path):
 
     names, read, bad, made, tasks = asyncio.run(_session(server_url, raw, scenario))
     assert names == sorted(["search_notes", "read_note", "list_notes", "create_note", "append_to_note", "update_note",
-                            "archive_note", "tasks_list", "task_add", "task_complete"])
+                            "archive_note", "tasks_list", "task_add", "task_complete",
+                            "edit_note", "move_note", "task_update"])            # the last three: connector v2
     assert not read.is_error and "Second Brain" in read.structured_content["content"]
     assert bad.is_error
     assert not made.is_error

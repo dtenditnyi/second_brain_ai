@@ -2,9 +2,10 @@
 (Claude's scheduled tasks). The expected results in ``tests/data/mcp_compat_main.json`` were recorded
 by running this very scenario on ``main`` (b90286d, before v2): ``SB_RECORD_COMPAT=1 pytest tests/test_mcp_compat.py``.
 
-Two differences are intended by v2 and therefore kept out of this scenario (they have their own tests in
-``test_mcp_v2.py``): ``append_to_note`` writes before a trailing «🔗 …» line, and ``create_note`` does not
-repeat an H1 / «🔗» line that ``content`` already has.
+Three differences are demanded by the v2 task itself and therefore kept out of this scenario (they have
+their own tests in ``test_mcp_v2.py``): ``append_to_note`` writes before a trailing «🔗 …» line;
+``create_note`` does not repeat an H1 / «🔗» line that ``content`` already has; ``create_note`` with a
+``content`` that starts with frontmatter saves it as is (main wrapped it into a second header).
 """
 import json
 import os

@@ -1,0 +1,520 @@
+"""MCP connector v2 (docs/specs/connector-v2-prompt.md, phase А): create_note with a ready header,
+append_to_note before «🔗» / under a heading, edit_note, move_note, task_update.
+
+Same set-up as test_mcp_connector.py: tool functions with a fake context for the details, the real
+uvicorn server + ``mcp.Client`` for the end-to-end scenario; vaults are local bare git repositories.
+"""
+import asyncio
+
+import pytest
+from django.utils import timezone
+
+from core import mcp_server, notes_service
+from core.models import ApiToken, McpCallLog
+from tests import vault_helpers as vh
+from tests.test_mcp_connector import (NOTE, Ctx, _session, ctx, owner, raw, real_git, remote,  # noqa: F401
+                                      server_url, tool_error)
+
+WEEK = "06 - Daily/2026 by weeks/Year 2 Semester 1/Fifth week of 2nd year.md"
+HOME = "00 - Maps of content/Главная (Home).md"
+DAILY = ("---\ntags: [planning]\ntype: daily\nstatus: active\ndate: 2026-12-25\naliases: []\n---\n"
+         "# 2026-12-25\n\n## Сделано\n- утро\n\n## План\n- вечер\n\n🔗 [[Дневник (MOC)]]\n")
+
+
+def files(remote):
+    return vh.git(remote, "ls-tree", "-r", "--name-only", "main").stdout.splitlines()
+
+
+def commits(remote):
+    return len(vh.remote_log(remote))
+
+
+def push(remote, tmp_path, rel, text, name="phone"):
+    repo = tmp_path / name
+    if not repo.exists():
+        vh.clone(remote, repo)
+    vh.commit_and_push(repo, rel, text)
+
+
+# --------------------------------------------------------------------------- А1 create_note
+
+def test_create_note_with_ready_frontmatter_is_saved_as_is(owner, ctx, remote, tmp_path):
+    made = mcp_server.create_note("2026-12-25", ctx=ctx, folder="06 - Daily", content=DAILY)
+    assert made == {"path": "06 - Daily/2026-12-25.md", "created": True}
+    assert vh.remote_file(remote, made["path"], tmp_path) == DAILY          # byte for byte, nothing added
+
+
+@pytest.mark.parametrize("content,word", [
+    ("---\ntags: [planning]\ntype: daily\n# нет закрывающей строки\n", "frontmatter"),
+    ("---\ntags: [planning, nope]\n---\n# X\n", "nope"),
+    ("---\ntags:\n  - nope\n---\n# X\n", "nope"),
+    ("---\ntags: [planning, ai\ntype: daily\n---\n# X\n", "frontmatter"),          # broken YAML
+    ("---\n- просто список\n---\n# X\n", "frontmatter"),
+])
+def test_create_note_checks_ready_frontmatter(owner, ctx, remote, content, word):
+    before = files(remote)
+    assert word in tool_error(mcp_server.create_note, "Черновик", ctx=ctx, folder="05 - Fleeting", content=content)
+    assert files(remote) == before
+
+
+@pytest.mark.parametrize("extra", [{"note_type": "daily"}, {"status": "done"}, {"moc": "Университет"}, {"aliases": ["x"]}])
+def test_create_note_refuses_new_header_arguments_next_to_ready_frontmatter(owner, ctx, remote, extra):
+    before = files(remote)
+    assert "frontmatter" in tool_error(mcp_server.create_note, "Черновик", ctx=ctx, content=DAILY, **extra)
+    assert files(remote) == before
+
+
+def test_create_note_old_call_with_tags_and_ready_frontmatter_still_works(owner, ctx, remote, tmp_path):
+    """The old argument stays usable: the note's own frontmatter wins and the answer says so."""
+    made = mcp_server.create_note("2026-12-25", ctx=ctx, folder="06 - Daily", content=DAILY, tags=["ai"])
+    assert made["created"] and "tags" in made["notice"]
+    assert vh.remote_file(remote, made["path"], tmp_path) == DAILY
+    assert "nope" in tool_error(mcp_server.create_note, "Другая", ctx=ctx, content=DAILY, tags=["nope"])
+
+
+def test_create_note_header_arguments(owner, ctx, remote, tmp_path):
+    made = mcp_server.create_note("2026-12-26", ctx=ctx, folder="06 - Daily", content="- план", tags=["planning"],
+                                  note_type="daily", status="draft", moc="Дневник (MOC)", aliases=["Суббота", "a, b"])
+    today = timezone.localdate().isoformat()
+    assert vh.remote_file(remote, made["path"], tmp_path) == (
+        f"---\ntags: [planning]\ntype: daily\nstatus: draft\ndate: {today}\naliases: [Суббота, \"a, b\"]\n---\n"
+        "# 2026-12-26\n\n- план\n\n🔗 [[Дневник (MOC)]]\n")
+
+
+@pytest.mark.parametrize("bad", [{"note_type": "daily\nstatus: x"}, {"status": "a: b"}, {"moc": "A]] [[B"},
+                                 {"moc": "A\nB"}, {"aliases": ["ok", "bad\nline"]}, {"aliases": ["x"] * 11}])
+def test_create_note_rejects_header_values_that_would_break_the_note(owner, ctx, remote, bad):
+    before = files(remote)
+    assert tool_error(mcp_server.create_note, "Черновик", ctx=ctx, **bad)
+    assert files(remote) == before
+
+
+def test_create_note_does_not_repeat_h1_and_moc_line(owner, ctx, remote, tmp_path):
+    made = mcp_server.create_note("Конспект", ctx=ctx, folder="05 - Fleeting",
+                                  content="# Свой заголовок\n\nтекст\n\n🔗 [[Университет]]\n")
+    today = timezone.localdate().isoformat()
+    assert vh.remote_file(remote, made["path"], tmp_path) == (
+        f"---\ntags: []\ntype: note\nstatus: active\ndate: {today}\naliases: []\n---\n"
+        "# Свой заголовок\n\nтекст\n\n🔗 [[Университет]]\n")
+
+
+def test_create_note_keeps_a_later_heading_or_link_line_and_still_adds_its_own(owner, ctx, remote, tmp_path):
+    """Only an H1 at the very top / a «🔗» line at the very end count as «already there»."""
+    made = mcp_server.create_note("Конспект", ctx=ctx, content="вступление\n\n# Раздел\n\n🔗 [[Университет]]\n\nконец")
+    text = vh.remote_file(remote, made["path"], tmp_path)
+    assert "---\n# Конспект\n\nвступление\n" in text and text.endswith("конец\n\n🔗 [[Главная (Home)]]\n")
+
+
+def test_create_note_old_call_is_unchanged(owner, ctx, remote, tmp_path):
+    made = mcp_server.create_note("Идея", ctx=ctx, folder="05 - Fleeting", content="Текст", tags=["ai"])
+    today = timezone.localdate().isoformat()
+    assert vh.remote_file(remote, made["path"], tmp_path) == (
+        f"---\ntags: [ai]\ntype: note\nstatus: active\ndate: {today}\naliases: []\n---\n"
+        "# Идея\n\nТекст\n\n🔗 [[Главная (Home)]]\n")
+
+
+def test_create_note_as_is_still_respects_rights_and_names(owner, ctx, settings, remote):
+    before = files(remote)
+    assert "уже есть" in tool_error(mcp_server.create_note, "Second Brain", ctx=ctx,
+                                    folder="01 - Projects/🚀 Активные", content=DAILY)
+    assert tool_error(mcp_server.create_note, "a/b", ctx=ctx, content=DAILY)
+    assert tool_error(mcp_server.create_note, "x", ctx=ctx, folder=".obsidian", content=DAILY)
+    settings.MCP_READONLY_FOLDERS = ["06 - Daily"]
+    assert "read-only" in tool_error(mcp_server.create_note, "2026-12-25", ctx=ctx, folder="06 - Daily", content=DAILY)
+    assert files(remote) == before
+
+
+# --------------------------------------------------------------------------- А2 append_to_note
+
+def test_append_goes_before_the_trailing_moc_line(owner, ctx, remote, tmp_path):
+    assert mcp_server.append_to_note(NOTE, "- новая строка\n", ctx=ctx) == {"path": NOTE, "appended": True}
+    assert vh.remote_file(remote, NOTE, tmp_path).endswith(
+        "- [x] Аудит\n- [/] Round 3\n- новая строка\n\n🔗 [[Проекты (MOC)]]\n")
+
+
+def test_append_without_moc_line_goes_to_the_end(owner, ctx, remote, tmp_path):
+    mcp_server.append_to_note(WEEK, "- строка", ctx=ctx)
+    assert vh.remote_file(remote, WEEK, tmp_path).endswith("- [ ] Повторить DSA\n- строка\n")
+
+
+SECTIONS = ("---\ntype: note\n# План\n---\n# Журнал\n\n## Сделано\n- a\n\n### Детали\n- d\n\n## План\n- b\n\n"      # «# План» in the frontmatter is a YAML comment
+            "```\n## Сделано\n```\n\n🔗 [[Главная (Home)]]\n")
+
+
+def test_append_under_heading_adds_to_the_end_of_that_section(owner, ctx, remote, tmp_path):
+    rel = "05 - Fleeting/Журнал.md"
+    push(remote, tmp_path, rel, SECTIONS)
+    mcp_server.append_to_note(rel, "- новое", ctx=ctx, heading="Сделано")       # the section includes its ### part
+    assert vh.remote_file(remote, rel, tmp_path) == SECTIONS.replace("- d\n\n## План", "- d\n- новое\n\n## План")
+    mcp_server.append_to_note(rel, "- глубже", ctx=ctx, heading="### Детали")
+    assert "### Детали\n- d\n- новое\n- глубже\n\n## План" in vh.remote_file(remote, rel, tmp_path)
+    mcp_server.append_to_note(rel, "- в план", ctx=ctx, heading="План")         # last section: before «🔗»
+    assert vh.remote_file(remote, rel, tmp_path).endswith("```\n## Сделано\n```\n- в план\n\n🔗 [[Главная (Home)]]\n")
+
+
+@pytest.mark.parametrize("heading,word", [("Нет такого", "0"), ("Дубль", "2"), ("### Сделано", "0")])
+def test_append_under_missing_or_repeated_heading_writes_nothing(owner, ctx, remote, tmp_path, heading, word):
+    rel = "05 - Fleeting/Журнал.md"
+    push(remote, tmp_path, rel, SECTIONS + "\n## Дубль\n\n## Дубль\n")
+    before = commits(remote)
+    message = tool_error(mcp_server.append_to_note, rel, "- x", ctx=ctx, heading=heading)
+    assert "heading" in message.lower() and word in message
+    assert commits(remote) == before
+
+
+def test_rest_append_endpoint_still_writes_to_the_very_end(owner, client, remote, tmp_path):
+    """The REST API is not changed by the connector: POST /notes/append/ keeps its place of insertion."""
+    import json
+    bot = ApiToken.create_for(owner, name="bot", scopes=["read", "write"])[1]
+    r = client.post("/api/v1/notes/append/", data=json.dumps({"path": NOTE, "text": "хвост"}),
+                    content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {bot}")
+    assert r.status_code == 200
+    assert vh.remote_file(remote, NOTE, tmp_path).endswith("🔗 [[Проекты (MOC)]]\nхвост\n")
+
+
+# --------------------------------------------------------------------------- А3 edit_note
+
+def test_edit_note_changes_one_line_of_a_big_note(owner, ctx, remote, tmp_path):
+    rel = "03 - Resources/Большая.md"
+    big = "---\ntype: note\n---\n# Большая\n\n" + "".join(f"- строка номер {i}\n" for i in range(2500))
+    assert len(big.encode()) > 40_000
+    push(remote, tmp_path, rel, big)
+    base = mcp_server.read_note(rel, ctx=ctx)["sha"]
+    out = mcp_server.edit_note(rel, [{"old_text": "- строка номер 1234\n", "new_text": "- исправлено\n"}], base, ctx=ctx)
+    expected = big.replace("- строка номер 1234\n", "- исправлено\n")
+    assert vh.remote_file(remote, rel, tmp_path) == expected
+    assert out == {"path": rel, "sha": notes_service.sha(expected), "edited": 1}
+    assert mcp_server.read_note(rel, ctx=ctx)["sha"] == out["sha"]
+    assert McpCallLog.objects.filter(tool="edit_note", ok=True, note=rel).exists()
+
+
+def test_edit_note_applies_edits_in_order(owner, ctx, remote, tmp_path):
+    base = mcp_server.read_note(NOTE, ctx=ctx)["sha"]
+    mcp_server.edit_note(NOTE, [{"old_text": "- [/] Round 3", "new_text": "- [x] Round 3\n- [/] Round 4"},
+                                {"old_text": "Round 4", "new_text": "Round 5"}], base, ctx=ctx)       # sees the first edit
+    assert "- [x] Аудит\n- [x] Round 3\n- [/] Round 5\n" in vh.remote_file(remote, NOTE, tmp_path)
+
+
+@pytest.mark.parametrize("second,words", [
+    ({"old_text": "нет такого текста", "new_text": "x"}, ("edit 2", "0 times")),
+    ({"old_text": "- [", "new_text": "x"}, ("edit 2", "2 times")),
+])
+def test_edit_note_is_all_or_nothing(owner, ctx, remote, tmp_path, second, words):
+    before, text = commits(remote), vh.remote_file(remote, NOTE, tmp_path)
+    base = mcp_server.read_note(NOTE, ctx=ctx)["sha"]
+    message = tool_error(mcp_server.edit_note, NOTE, [{"old_text": "Аудит", "new_text": "Проверка"}, second], base, ctx=ctx)
+    assert all(word in message.lower() for word in words), message
+    assert commits(remote) == before and vh.remote_file(remote, NOTE, tmp_path) == text     # the first edit is not applied
+
+
+def test_edit_note_refuses_to_overwrite_an_edit_from_obsidian(owner, ctx, remote, tmp_path):
+    note = mcp_server.read_note(NOTE, ctx=ctx)
+    push(remote, tmp_path, NOTE, note["content"] + "правка из Obsidian\n")
+    message = tool_error(mcp_server.edit_note, NOTE, [{"old_text": "Аудит", "new_text": "Проверка"}], note["sha"], ctx=ctx)
+    assert "Conflict" in message
+    text = vh.remote_file(remote, NOTE, tmp_path)
+    assert "правка из Obsidian" in text and "Аудит" in text and "Проверка" not in text
+
+
+def test_edit_note_validates_arguments(owner, ctx, remote):
+    before = commits(remote)
+    sha = mcp_server.read_note(NOTE, ctx=ctx)["sha"]
+    good = [{"old_text": "Аудит", "new_text": "Проверка"}]
+    assert "base_sha" in tool_error(mcp_server.edit_note, NOTE, good, "", ctx=ctx)
+    assert "base_sha" in tool_error(mcp_server.edit_note, NOTE, good, "nope", ctx=ctx)
+    assert "edits" in tool_error(mcp_server.edit_note, NOTE, [], sha, ctx=ctx)
+    assert "old_text" in tool_error(mcp_server.edit_note, NOTE, [{"old_text": "", "new_text": "x"}], sha, ctx=ctx)
+    assert "old_text" in tool_error(mcp_server.edit_note, NOTE, [{"new_text": "x"}], sha, ctx=ctx)
+    assert "edits" in tool_error(mcp_server.edit_note, NOTE, good * 51, sha, ctx=ctx)
+    assert tool_error(mcp_server.edit_note, "нет/такой.md", good, sha, ctx=ctx)
+    assert tool_error(mcp_server.edit_note, ".obsidian/app.json", good, sha, ctx=ctx)
+    assert commits(remote) == before
+
+
+def test_edit_note_respects_write_rights(owner, ctx, settings, remote):
+    before = commits(remote)
+    sha = mcp_server.read_note(NOTE, ctx=ctx)["sha"]
+    good = [{"old_text": "Аудит", "new_text": "Проверка"}]
+    narrow = ApiToken.create_for(owner, name="c", scopes=["claude"], write_paths=["05 - Fleeting"])[1]
+    assert "outside" in tool_error(mcp_server.edit_note, NOTE, good, sha, ctx=Ctx(narrow))
+    settings.MCP_READONLY_FOLDERS = ["01 - Projects"]
+    assert "read-only" in tool_error(mcp_server.edit_note, NOTE, good, sha, ctx=ctx)
+    assert "read-only" in tool_error(mcp_server.edit_note, "01 - projects/🚀 Активные/Second Brain.md", good, sha, ctx=ctx)
+    assert commits(remote) == before
+
+
+# --------------------------------------------------------------------------- А4 move_note
+
+def test_move_note_renames_and_updates_links_in_one_commit(owner, ctx, remote, tmp_path):
+    before = commits(remote)
+    out = mcp_server.move_note("00 - Maps of content/Университет.md", "02 - Areas/Учёба/Универ.md", ctx=ctx)
+    assert out == {"path": "02 - Areas/Учёба/Универ.md", "moved_from": "00 - Maps of content/Университет.md",
+                   "links_updated": [HOME]}
+    assert "- [[Универ]]\n" in vh.remote_file(remote, HOME, tmp_path)
+    assert "# 🎓 Университет" in vh.remote_file(remote, out["path"], tmp_path)
+    assert "00 - Maps of content/Университет.md" not in files(remote)
+    assert commits(remote) == before + 1
+
+
+def test_move_note_never_overwrites_an_existing_note(owner, ctx, remote, tmp_path):
+    before = commits(remote)
+    assert "уже есть" in tool_error(mcp_server.move_note, "00 - Maps of content/Университет.md", NOTE, ctx=ctx)
+    assert "same" in tool_error(mcp_server.move_note, NOTE, NOTE, ctx=ctx)
+    assert commits(remote) == before and "# 🚀 Second Brain" in vh.remote_file(remote, NOTE, tmp_path)
+
+
+@pytest.mark.parametrize("target", [".trash/x.md", ".obsidian/x.md", ".git/x.md", "a/.trash/x.md", "a/.GIT/x.md",
+                                    "../x.md", "/abs.md", "a/b.txt", "a/b", "a\\b.md", "C:/x.md", ".hidden/x.md",
+                                    "a/Плохое#имя.md", "a/.md"])
+def test_move_note_refuses_service_folders_and_bad_targets(owner, ctx, remote, target):
+    before = files(remote)
+    assert tool_error(mcp_server.move_note, NOTE, target, ctx=ctx)
+    assert files(remote) == before
+
+
+@pytest.mark.parametrize("source", [".obsidian/app.json", ".git/config", "../x.md", "нет/такой.md"])
+def test_move_note_refuses_bad_sources(owner, ctx, remote, source):
+    before = files(remote)
+    assert tool_error(mcp_server.move_note, source, "05 - Fleeting/X.md", ctx=ctx)
+    assert files(remote) == before
+
+
+def test_move_note_checks_write_rights_of_source_target_and_relinked_notes(owner, ctx, settings, remote, tmp_path):
+    push(remote, tmp_path, "05 - Fleeting/Черновик.md", "# Черновик\n")
+    push(remote, tmp_path, "02 - Areas/Финансы/Бюджет.md", "# Бюджет\n\nсм. [[05 - Fleeting/Черновик]]\n")
+    before = files(remote)
+    narrow = Ctx(ApiToken.create_for(owner, name="c", scopes=["claude"], write_paths=["05 - Fleeting"])[1])
+    # out of the allowed folder, into it, and a note inside it whose links live outside
+    assert "outside" in tool_error(mcp_server.move_note, "05 - Fleeting/Черновик.md", "01 - Projects/Черновик.md", ctx=narrow)
+    assert "outside" in tool_error(mcp_server.move_note, NOTE, "05 - Fleeting/SB.md", ctx=narrow)
+    assert "outside" in tool_error(mcp_server.move_note, "05 - Fleeting/Черновик.md", "05 - Fleeting/Чистовик.md", ctx=narrow)
+    assert "outside" in tool_error(mcp_server.move_note, "05 - Fleeting/Черновик.md", "05 - Fleeting2/Черновик.md", ctx=narrow)
+    settings.MCP_READONLY_FOLDERS = ["02 - Areas/Финансы"]
+    assert "read-only" in tool_error(mcp_server.move_note, "05 - Fleeting/Черновик.md", "05 - Fleeting/Чистовик.md", ctx=ctx)
+    assert "read-only" in tool_error(mcp_server.move_note, "05 - Fleeting/Черновик.md", "02 - Areas/Финансы/Ч.md", ctx=ctx)
+    assert "read-only" in tool_error(mcp_server.move_note, "02 - Areas/Финансы/Бюджет.md", "05 - Fleeting/Б.md", ctx=ctx)
+    assert "read-only" in tool_error(mcp_server.move_note, "02 - areas/ФИНАНСЫ/Бюджет.md", "05 - Fleeting/Б.md", ctx=ctx)
+    assert files(remote) == before
+    assert "[[05 - Fleeting/Черновик]]" in vh.remote_file(remote, "02 - Areas/Финансы/Бюджет.md", tmp_path)
+    settings.MCP_READONLY_FOLDERS = []
+    assert mcp_server.move_note("05 - Fleeting/Черновик.md", "05 - Fleeting/Чистовик.md", ctx=ctx)["links_updated"] == [
+        "02 - Areas/Финансы/Бюджет.md"]
+
+
+def test_move_note_rights_are_checked_on_the_state_that_is_written(owner, ctx, settings, remote, tmp_path, monkeypatch):
+    """A link added in Obsidian between Claude's request and the write is still protected (no check-then-write gap)."""
+    push(remote, tmp_path, "05 - Fleeting/Черновик.md", "# Черновик\n")
+    settings.MCP_READONLY_FOLDERS = ["02 - Areas/Финансы"]
+    real = notes_service.rename_note
+
+    def obsidian_pushes_first(*args, **kwargs):
+        if not kwargs.get("preview"):
+            push(remote, tmp_path, "02 - Areas/Финансы/Бюджет.md", "# Бюджет\n\nсм. [[Черновик]]\n")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(notes_service, "rename_note", obsidian_pushes_first)
+    assert "read-only" in tool_error(mcp_server.move_note, "05 - Fleeting/Черновик.md", "05 - Fleeting/Чистовик.md", ctx=ctx)
+    assert "[[Черновик]]" in vh.remote_file(remote, "02 - Areas/Финансы/Бюджет.md", tmp_path)
+    assert "05 - Fleeting/Черновик.md" in files(remote)
+
+
+def test_move_note_with_base_sha_refuses_a_note_changed_meanwhile(owner, ctx, remote, tmp_path):
+    note = mcp_server.read_note(NOTE, ctx=ctx)
+    push(remote, tmp_path, NOTE, note["content"] + "правка из Obsidian\n")
+    assert "Conflict" in tool_error(mcp_server.move_note, NOTE, "05 - Fleeting/SB.md", ctx=ctx, base_sha=note["sha"])
+    assert "правка из Obsidian" in vh.remote_file(remote, NOTE, tmp_path)
+    fresh = mcp_server.read_note(NOTE, ctx=ctx)["sha"]
+    assert mcp_server.move_note(NOTE, "05 - Fleeting/SB.md", ctx=ctx, base_sha=fresh)["path"] == "05 - Fleeting/SB.md"
+    assert "правка из Obsidian" in vh.remote_file(remote, "05 - Fleeting/SB.md", tmp_path)
+
+
+def test_move_note_refuses_the_tasks_note(owner, ctx, remote):
+    before = files(remote)
+    assert "tasks note" in tool_error(mcp_server.move_note, vh.TASKS_NOTE, "05 - Fleeting/Задачи.md", ctx=ctx)
+    assert files(remote) == before
+
+
+def test_archive_note_still_works_and_checks_relinked_notes_inside_the_lock(owner, ctx, settings, remote, tmp_path, monkeypatch):
+    push(remote, tmp_path, "05 - Fleeting/Черновик.md", "# Черновик\n")
+    settings.MCP_READONLY_FOLDERS = ["02 - Areas/Финансы"]
+    real = notes_service.rename_note
+
+    def obsidian_pushes_first(*args, **kwargs):
+        if not kwargs.get("preview"):       # a path link: the archive keeps the name, so only such links are rewritten
+            push(remote, tmp_path, "02 - Areas/Финансы/Бюджет.md", "# Бюджет\n\nсм. [[05 - Fleeting/Черновик]]\n")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(notes_service, "rename_note", obsidian_pushes_first)
+    assert "read-only" in tool_error(mcp_server.archive_note, "05 - Fleeting/Черновик.md", ctx=ctx)
+    assert "05 - Fleeting/Черновик.md" in files(remote)
+    assert "[[05 - Fleeting/Черновик]]" in vh.remote_file(remote, "02 - Areas/Финансы/Бюджет.md", tmp_path)
+    monkeypatch.setattr(notes_service, "rename_note", real)
+    settings.MCP_READONLY_FOLDERS = []
+    out = mcp_server.archive_note("05 - Fleeting/Черновик.md", ctx=ctx)
+    assert out == {"path": "07 - Archives/05 - Fleeting/Черновик.md", "archived_from": "05 - Fleeting/Черновик.md",
+                   "links_updated": ["02 - Areas/Финансы/Бюджет.md"]}
+
+
+# --------------------------------------------------------------------------- А5 task_update
+
+def task_line(remote, tmp_path, task_id):
+    return next(line for line in vh.remote_file(remote, vh.TASKS_NOTE, tmp_path).splitlines() if f"🆔 {task_id}" in line)
+
+
+def test_task_update_changes_only_the_given_fields(owner, ctx, remote, tmp_path):
+    mcp_server.tasks_list(ctx=ctx)
+    assert task_line(remote, tmp_path, "t7k2m9") == "- [ ] Сдать лабу по физике 📅 2026-11-14 ⏫ #university ➕ 2026-11-11 🆔 t7k2m9"
+    out = mcp_server.task_update("t7k2m9", ctx=ctx, due="2026-12-31")
+    assert out["task"]["due"] == "2026-12-31" and out["task"]["text"] == "Сдать лабу по физике"
+    assert task_line(remote, tmp_path, "t7k2m9") == "- [ ] Сдать лабу по физике 📅 2026-12-31 ⏫ #university ➕ 2026-11-11 🆔 t7k2m9"
+    out = mcp_server.task_update("t7k2m9", ctx=ctx, due="")                                   # "" removes the due date
+    assert out["task"]["due"] is None
+    assert task_line(remote, tmp_path, "t7k2m9") == "- [ ] Сдать лабу по физике ⏫ #university ➕ 2026-11-11 🆔 t7k2m9"
+    out = mcp_server.task_update("t7k2m9", ctx=ctx, text="Сдать  лабу по оптике", priority="low")
+    assert (out["task"]["text"], out["task"]["priority"], out["task"]["status"]) == ("Сдать лабу по оптике", "low", "open")
+    line = task_line(remote, tmp_path, "t7k2m9")
+    assert line.startswith("- [ ] Сдать лабу по оптике ") and "⏫" not in line and "#university" in line and "📅" not in line
+    assert "Личный текст владельца — не трогать." in vh.remote_file(remote, vh.TASKS_NOTE, tmp_path)
+
+
+def test_task_update_closes_and_reopens(owner, ctx, remote, tmp_path):
+    mcp_server.tasks_list(ctx=ctx)
+    done = mcp_server.task_update("t7k2m9", ctx=ctx, status="done")
+    assert done["task"]["status"] == "done" and task_line(remote, tmp_path, "t7k2m9").startswith("- [x] Сдать лабу")
+    again = mcp_server.task_update("t7k2m9", ctx=ctx, status="open")
+    assert again["task"]["status"] == "open" and again["task"]["state"] == "todo"
+    line = task_line(remote, tmp_path, "t7k2m9")
+    assert line.startswith("- [ ] Сдать лабу по физике 📅 2026-11-14") and "✅" not in line
+    assert [t["id"] for t in mcp_server.tasks_list(ctx=ctx)["tasks"]].count("t7k2m9") == 1
+
+
+def test_task_update_errors_write_nothing(owner, ctx, settings, remote):
+    mcp_server.tasks_list(ctx=ctx)
+    before = commits(remote)
+    assert "nope00" in tool_error(mcp_server.task_update, "nope00", ctx=ctx, status="done")
+    assert "YYYY-MM-DD" in tool_error(mcp_server.task_update, "t7k2m9", ctx=ctx, due="завтра")
+    assert "Nothing" in tool_error(mcp_server.task_update, "t7k2m9", ctx=ctx)
+    assert "text" in tool_error(mcp_server.task_update, "t7k2m9", ctx=ctx, text="  ")
+    assert "text" in tool_error(mcp_server.task_update, "t7k2m9", ctx=ctx, text="x" * 256)
+    assert "priority" in tool_error(mcp_server.task_update, "t7k2m9", ctx=ctx, priority="asap")
+    assert "status" in tool_error(mcp_server.task_update, "t7k2m9", ctx=ctx, status="deleted")
+    settings.MCP_READONLY_FOLDERS = ["01 - Projects"]
+    assert "read-only" in tool_error(mcp_server.task_update, "t7k2m9", ctx=ctx, status="done")
+    assert commits(remote) == before
+
+
+# --------------------------------------------------------------------------- А6 journal page, instructions
+
+def test_claude_log_page_shows_the_new_tools(owner, ctx, client, remote):
+    mcp_server.tasks_list(ctx=ctx)
+    sha = mcp_server.read_note(NOTE, ctx=ctx)["sha"]
+    mcp_server.edit_note(NOTE, [{"old_text": "Аудит", "new_text": "Проверка"}], sha, ctx=ctx)
+    mcp_server.move_note(NOTE, "05 - Fleeting/SB.md", ctx=ctx)
+    mcp_server.task_update("t7k2m9", ctx=ctx, priority="low")
+    client.force_login(owner)
+    html = client.get("/claude-log/").content.decode()
+    for tool in ("edit_note", "move_note", "task_update"):
+        assert f"<code>{tool}</code>" in html
+    assert "05 - Fleeting/SB.md" in html                          # where the note went
+
+
+def test_instructions_and_docs_name_every_tool():
+    from pathlib import Path
+    doc = (Path(__file__).resolve().parents[2] / "docs" / "CLAUDE_CONNECTOR.md").read_text(encoding="utf-8")
+    for tool in TOOLS:
+        assert f"`{tool}`" in doc, tool
+    for tool in ("edit_note", "move_note", "task_update", "append_to_note"):
+        assert tool in mcp_server.INSTRUCTIONS
+
+
+TOOLS = ["search_notes", "read_note", "list_notes", "create_note", "append_to_note", "update_note", "edit_note",
+         "move_note", "archive_note", "tasks_list", "task_add", "task_update", "task_complete"]
+
+
+# --------------------------------------------------------------------------- real server + SDK client
+
+def test_tool_list_and_schemas_over_http(server_url, raw):
+    async def scenario(client):
+        return (await client.list_tools()).tools
+
+    tools = {t.name: t for t in asyncio.run(_session(server_url, raw, scenario))}
+    assert sorted(tools) == sorted(TOOLS) and "delete_note" not in tools
+    # old callers: the original required arguments did not change, every new argument is optional
+    required = {name: sorted(tool.input_schema.get("required", [])) for name, tool in tools.items()}
+    assert required == {
+        "search_notes": ["query"], "read_note": ["path"], "list_notes": [], "create_note": ["title"],
+        "append_to_note": ["path", "text"], "update_note": ["base_sha", "content", "path"], "archive_note": ["path"],
+        "tasks_list": [], "task_add": ["text"], "task_complete": ["task_id"],
+        "edit_note": ["base_sha", "edits", "path"], "move_note": ["new_path", "path"], "task_update": ["task_id"]}
+    # arguments of the 10 original tools as on main: all still there; only these optional ones were added
+    old = {"search_notes": {"query", "limit"}, "read_note": {"path"}, "list_notes": {"folder", "recent", "limit"},
+           "create_note": {"title", "folder", "content", "tags"}, "append_to_note": {"path", "text"},
+           "update_note": {"path", "content", "base_sha"}, "archive_note": {"path", "base_sha"},
+           "tasks_list": {"status", "limit"}, "task_add": {"text", "due", "priority", "tags"},
+           "task_complete": {"task_id"}}
+    added = {name: set(tools[name].input_schema["properties"]) - args for name, args in old.items()}
+    assert all(args <= set(tools[name].input_schema["properties"]) for name, args in old.items())
+    assert {name: extra for name, extra in added.items() if extra} == {
+        "create_note": {"note_type", "status", "moc", "aliases"}, "append_to_note": {"heading"}}
+    edit = tools["edit_note"].input_schema
+    assert "old_text" in str(edit) and "new_text" in str(edit)           # the model sees the shape of one edit
+    for tool in tools.values():
+        assert tool.description and len(tool.description) < 600, tool.name
+
+
+def test_full_scenario_over_http(server_url, raw, remote, tmp_path):
+    """Part 4.3: every write tool in a row through the real SDK client; the vault history stays clean."""
+    rel, renamed = "06 - Daily/2026-12-25.md", "06 - Daily/Дневник 2026-12-25.md"
+    push(remote, tmp_path, "00 - Maps of content/Дневник (MOC).md", "# Дневник\n\n- [[2026-12-25]]\n")
+    start = commits(remote)
+
+    async def scenario(client):
+        async def call(tool, **args):
+            result = await client.call_tool(tool, args)
+            assert not result.is_error, (tool, result.content)
+            return result.structured_content
+
+        out = {"create": await call("create_note", title="2026-12-25", folder="06 - Daily", content=DAILY)}
+        out["append"] = await call("append_to_note", path=rel, text="- обед", heading="Сделано")
+        sha = (await call("read_note", path=rel))["sha"]
+        out["edit"] = await call("edit_note", path=rel, base_sha=sha,
+                                 edits=[{"old_text": "- вечер", "new_text": "- вечер: отчёт"}])
+        bad = await client.call_tool("edit_note", {"path": rel, "base_sha": sha, "edits": [{"old_text": "x", "new_text": "y"}]})
+        out["stale_edit_is_error"] = bad.is_error
+        out["move"] = await call("move_note", path=rel, new_path=renamed, base_sha=out["edit"]["sha"])
+        out["moc"] = (await call("read_note", path="00 - Maps of content/Дневник (MOC).md"))["content"]
+        out["archive"] = await call("archive_note", path=renamed)
+        out["task"] = (await call("task_add", text="Проверить коннектор v2", due="2026-12-26"))["task"]
+        task_id = out["task"]["id"]
+        out["due"] = (await call("task_update", task_id=task_id, due="2026-12-31"))["task"]
+        out["done"] = (await call("task_complete", task_id=task_id))["task"]
+        out["reopened"] = (await call("task_update", task_id=task_id, status="open"))["task"]
+        out["open_ids"] = [t["id"] for t in (await call("tasks_list"))["tasks"]]
+        return out
+
+    out = asyncio.run(_session(server_url, raw, scenario))
+    archived = f"07 - Archives/{renamed}"
+    assert out["create"]["path"] == rel and out["stale_edit_is_error"]
+    assert out["move"] == {"path": renamed, "moved_from": rel, "links_updated": ["00 - Maps of content/Дневник (MOC).md"]}
+    assert "[[Дневник 2026-12-25]]" in out["moc"]
+    assert out["archive"]["path"] == archived
+    assert vh.remote_file(remote, archived, tmp_path) == DAILY.replace("- утро\n", "- утро\n- обед\n").replace(
+        "- вечер\n", "- вечер: отчёт\n")
+    assert rel not in files(remote) and renamed not in files(remote)
+    # the bare link follows the rename; the archive move keeps the name, so the link still resolves
+    assert vh.remote_file(remote, "00 - Maps of content/Дневник (MOC).md", tmp_path) == "# Дневник\n\n- [[Дневник 2026-12-25]]\n"
+    assert (out["due"]["due"], out["done"]["status"], out["reopened"]["status"]) == ("2026-12-31", "done", "open")
+    assert out["open_ids"].count(out["task"]["id"]) == 1
+    tasks = vh.remote_file(remote, vh.TASKS_NOTE, tmp_path)
+    assert tasks.count("Проверить коннектор v2") == 1 and "- [ ] Проверить коннектор v2 📅 2026-12-31" in tasks
+    # exactly one commit per write (the refused edit wrote nothing), all by the site's single writer
+    log = vh.remote_log(remote)[: commits(remote) - start]
+    task_id = out["task"]["id"]
+    assert [subject for _author, subject in log] == [
+        f"tasks: update {task_id}", f"tasks: update {task_id}", f"tasks: update {task_id}",
+        "tasks: add Проверить коннектор v2",
+        f"notes: rename {renamed} → {archived} via site", f"notes: rename {rel} → {renamed} via site",
+        f"notes: edit {rel} via site", f"claude: append to {rel}", f"notes: create {rel} via site"]
+    assert all(author == "Second Brain" for author, _subject in log)
+    tools = list(McpCallLog.objects.order_by("id").values_list("tool", "ok"))
+    assert ("edit_note", False) in tools and ("move_note", True) in tools and ("task_update", True) in tools

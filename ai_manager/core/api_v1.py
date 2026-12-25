@@ -701,19 +701,6 @@ def _entry(text, stamp):
     return "\n".join([first, *("  " + line if line.strip() else "" for line in lines[1:])]) + "\n"
 
 
-def _insert_before_moc(text, entry):
-    """Append, keeping a trailing «🔗 [[MOC]]» line last."""
-    body = text if text.endswith("\n") or not text else text + "\n"
-    lines = body.splitlines(keepends=True)
-    tail = len(lines)
-    while tail and not lines[tail - 1].strip():
-        tail -= 1
-    if tail and lines[tail - 1].lstrip().startswith("🔗"):
-        head = "".join(lines[: tail - 1]).rstrip("\n")
-        return (head + "\n" if head else "") + entry + "\n" + "".join(lines[tail - 1:])
-    return body + entry
-
-
 def _new_inbox(today):
     return (f"---\ntags: [planning]\ntype: inbox\nstatus: active\ndate: {today.isoformat()}\n"
             f"aliases: [Входящие, Inbox]\n---\n# 📥 Входящие\n\n🔗 [[{notes_service.DEFAULT_MOC}]]\n")
@@ -752,7 +739,7 @@ def capture_text(user, text, target="inbox", token=None):
             current = _new_inbox(now.date())
         full = notes_service.md_path(root, rel)
         full.parent.mkdir(parents=True, exist_ok=True)
-        full.write_bytes(_insert_before_moc(current, entry).encode("utf-8"))
+        full.write_bytes(notes_service.insert_before_moc(current, entry).encode("utf-8"))
         return [rel], rel
 
     _, commit = _apply(user, operation, f"api: capture to {rel}" if token is not None else f"site: capture to {rel}")

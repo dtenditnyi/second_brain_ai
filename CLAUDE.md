@@ -44,6 +44,10 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
   uvicorn process `ai_manager/mcp_asgi.py` (compose service `mcp`, :8001, entrypoint role `mcp`). Token scope `claude`,
   `BearerAuth` ASGI wrapper + per-tool re-auth from `ctx.headers`; writes only via notes_service/tasks_service.
   Journal `McpCallLog` → `/claude-log/`. Guide: `docs/CLAUDE_CONNECTOR.md`. Tests: `tests/test_mcp_connector.py` (real uvicorn + `mcp.Client`).
+- Connector v2 (2026-12-25): 13 tools (+ `edit_note`, `move_note`, `task_update`; `create_note` keeps ready frontmatter,
+  `append_to_note` before «🔗» / under `heading`). Write logic stays in `notes_service` behind flags (`as_is`, `dedupe`,
+  `before_moc`, `heading`, `guard`) so REST/editor behave as before. Tests: `tests/test_mcp_v2.py`; old calls are pinned
+  by `tests/test_mcp_compat.py` + `tests/data/mcp_compat_main.json` (recorded on main — do not re-record casually).
 - Security: `docs/security/REVIEW.md` / `QUESTIONS.md`; CSP via Django `SECURE_CSP` (inline scripts need `nonce="{{ csp_nonce }}"`),
   `REGISTRATION_OPEN`, login throttling, `VAULT_GIT_PROTOCOLS`, `manage.py check_vault_urls`.
 
