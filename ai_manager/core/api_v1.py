@@ -346,7 +346,7 @@ def _root(user):
 
 
 def _read_file(root, rel):
-    full = notes_service.md_path(root, rel)
+    full = notes_service.note_on_disk(root, rel)[1]          # a note stored under an NFD name is found too (R4.5)
     return full.read_bytes().decode("utf-8") if full.is_file() else None
 
 
@@ -523,12 +523,12 @@ def _create_from_markdown(token, data):
         if landed and notes_service._read(notes_service.md_path(root, landed)) == content:
             return [], landed                  # the first try was pushed after all (timeout) — same note
         rel, i = f"{base}.md", 2
-        while notes_service.md_path(root, rel).exists():
+        while notes_service.note_on_disk(root, rel)[1].exists():
             rel, i = f"{base} ({i}).md", i + 1
-        full = notes_service.md_path(root, rel)
+        real, full = notes_service.note_on_disk(root, rel)
         full.parent.mkdir(parents=True, exist_ok=True)
         full.write_bytes(content.encode("utf-8"))
-        return [rel], rel
+        return [real], rel
 
     rel, commit = _apply(token.user, operation, _idem_trailer(f"api: create {base}.md"))
     notes_service._reindex(token.user, changed=[rel])
@@ -631,8 +631,9 @@ def _patch_frontmatter(token, rel, data):
         check_content(new)
         if new == current:
             return [], (current, False)
-        notes_service.md_path(root, rel).write_bytes(new.encode("utf-8"))
-        return [rel], (new, True)
+        real, full = notes_service.note_on_disk(root, rel)
+        full.write_bytes(new.encode("utf-8"))
+        return [real], (new, True)
 
     (text, changed), commit = _apply(token.user, operation, f"api: frontmatter {rel}")
     if changed:
@@ -655,8 +656,9 @@ def _put_note(token, rel, data):
         _check_sha(current, if_sha)
         if current == content:
             return [], False
-        notes_service.md_path(root, rel).write_bytes(content.encode("utf-8"))
-        return [rel], True
+        real, full = notes_service.note_on_disk(root, rel)
+        full.write_bytes(content.encode("utf-8"))
+        return [real], True
 
     changed, commit = _apply(token.user, operation, f"api: edit {rel}")
     if changed:
@@ -673,8 +675,9 @@ def _delete_note(token, rel, if_sha):
         if current is None:
             raise ApiError(404, "not_found", f"Заметки «{rel}» нет.")
         _check_sha(current, if_sha)
-        notes_service.md_path(root, rel).unlink()
-        return [rel], rel
+        real, full = notes_service.note_on_disk(root, rel)
+        full.unlink()
+        return [real], rel
 
     _apply(token.user, operation, f"api: delete {rel}")
     notes_service._reindex(token.user, removed=[rel])

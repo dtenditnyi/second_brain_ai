@@ -19,6 +19,7 @@ import hashlib
 import logging
 import os
 import re
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 from django.conf import settings as dj_settings
@@ -69,6 +70,31 @@ def md_path(root, rel):
         return safe_path(root, rel)
     except UnsafePath as error:
         raise NoteError(str(error)) from None
+
+
+def disk_rel(root, rel):
+    """``rel`` as it is spelled on disk. Paths arrive NFC-normalised, but a note or folder may be
+    stored under an NFD name (iOS / isomorphic-git clients, R4.5): every segment that does not
+    exist is matched to a sibling that is the same after NFC. A part that exists nowhere (a new
+    note) stays as given."""
+    if rel.isascii() or (Path(root) / rel).exists():
+        return rel
+    current, parts = Path(root), []
+    for part in rel.split("/"):
+        if current.is_dir() and not (current / part).exists():
+            wanted = unicodedata.normalize("NFC", part)
+            part = next((name for name in sorted(os.listdir(current))
+                         if unicodedata.normalize("NFC", name) == wanted), part)
+        parts.append(part)
+        current = current / part
+    return "/".join(parts)
+
+
+def note_on_disk(root, rel):
+    """(``rel`` as spelled on disk, its validated absolute path) — see ``disk_rel``."""
+    md_path(root, rel)
+    real = disk_rel(root, rel)
+    return real, md_path(root, real)
 
 
 def _norm(rel):
@@ -158,10 +184,9 @@ def read_note(user, rel):
     rel = _norm(rel)
 
     def reader(root):
-        path = md_path(root, rel) if rel.lower().endswith(".md") else None
-        if path is None:
+        if not rel.lower().endswith(".md"):
             raise NoteError("Открыть в редакторе можно только заметку .md.")
-        text = _read(path)
+        text = _read(note_on_disk(root, rel)[1])
         if text is None:
             raise NoteError("Заметка не найдена.", status=404)
         return {"path": rel, "content": text, "sha": sha(text)}
@@ -171,7 +196,7 @@ def read_note(user, rel):
 
 def _save_operation(rel, content, base_sha):
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         current = _read(path)
         current_sha = sha(current) if current is not None else None
         if current == content:                 # already saved (resend after a lost response): not a conflict
@@ -180,7 +205,7 @@ def _save_operation(rel, content, base_sha):
             raise NoteConflict(current or "", current_sha, diff_text(current or "", content, rel))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode("utf-8"))
-        return [rel], {"sha": sha(content)}
+        return [real], {"sha": sha(content)}
     return operation
 
 
@@ -316,28 +341,28 @@ def _check_base(path, rel, base_sha):
 
 def create_raw(user, rel, content, message):
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         if path.exists():
             raise NoteError("Такая заметка уже есть.")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode("utf-8"))
-        return [rel], rel
+        return [real], real
     result = vault_apply(user, operation, message)
-    _reindex(user, changed=[rel])
+    _reindex(user, changed=[result])
     return result
 
 
 # --------------------------------------------------------------------------- create
 
 def _validate_title(title):
-    title = " ".join(str(title or "").split())
+    title = unicodedata.normalize("NFC", " ".join(str(title or "").split()))     # new names are always NFC (R4.5)
     if not title or len(title) > 150 or _BAD_TITLE.search(title) or title.rstrip(" .") != title or title.startswith("."):
         raise NoteError("Недопустимое название заметки (без / \\ : * ? \" < > | # ^ [ ] и точки в конце).")
     return title
 
 
 def _validate_folder(folder):
-    folder = _norm(folder or "").strip("/")
+    folder = unicodedata.normalize("NFC", _norm(folder or "")).strip("/")
     if folder in ("", "."):
         return ""
     for part in folder.split("/"):
@@ -437,7 +462,7 @@ def create_note(user, folder, title, template=None, tags=None, moc=None, content
         template = _validate_title(template)          # a plain file name inside 99 - Templates
 
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         if path.exists():
             raise NoteError("Такая заметка уже есть.")
         if template:
@@ -456,10 +481,10 @@ def create_note(user, folder, title, template=None, tags=None, moc=None, content
             text = default_note(title, tags, today, content, moc or DEFAULT_MOC, note_type, status, aliases or (), dedupe)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode("utf-8"))
-        return [rel], rel
+        return [real], real
 
     result = vault_apply(user, operation, f"notes: create {rel} via site")
-    _reindex(user, changed=[rel])
+    _reindex(user, changed=[result])
     return result
 
 
@@ -519,7 +544,7 @@ def append_to_note(user, rel, text, message=None, before_moc=False, heading=None
     entry = text.rstrip("\n") + "\n"
 
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         current = _read(path)
         if current is None:
             raise NoteError("Заметка не найдена.", status=404)
@@ -530,7 +555,7 @@ def append_to_note(user, rel, text, message=None, before_moc=False, heading=None
         else:
             new = (current if current.endswith("\n") or not current else current + "\n") + entry
         path.write_bytes(new.encode("utf-8"))
-        return [rel], rel
+        return [real], rel
 
     result = vault_apply(user, operation, message or f"notes: append to {rel} via site")
     _reindex(user, changed=[rel])
@@ -544,7 +569,7 @@ def edit_note(user, rel, edits, base_sha):
     rel = _norm(rel)
 
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         current = _read(path)
         if current is None:
             raise NoteError("Заметка не найдена.", status=404)
@@ -560,7 +585,7 @@ def edit_note(user, rel, edits, base_sha):
         if text == current:
             return [], {"sha": sha(text)}
         path.write_bytes(text.encode("utf-8"))
-        return [rel], {"sha": sha(text)}
+        return [real], {"sha": sha(text)}
 
     result = vault_apply(user, operation, f"notes: edit {rel} via site")
     _reindex(user, changed=[rel])
@@ -574,12 +599,12 @@ def delete_note(user, rel, base_sha=None):
     md_path(Path("/tmp/vault-check"), rel)
 
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         if not path.exists():
             raise NoteError("Заметка не найдена.", status=404)
         _check_base(path, rel, base_sha)
         path.unlink()
-        return [rel], rel
+        return [real], rel
 
     result = vault_apply(user, operation, f"notes: delete {rel} via site")
     _reindex(user, removed=[rel])
@@ -605,7 +630,9 @@ def _relink(text, old_rel, new_rel, bare_names=True):
 
 
 def _rename_plan(root, rel, new_rel):
-    src, dst = md_path(root, rel), md_path(root, new_rel)
+    """(source and target as spelled on disk, their paths, {note: text with rewritten links})."""
+    asked = rel
+    (rel, src), (new_rel, dst) = note_on_disk(root, rel), note_on_disk(root, new_rel)
     if not src.exists():
         raise NoteError("Заметка не найдена.", status=404)
     if dst.exists():
@@ -615,41 +642,40 @@ def _rename_plan(root, rel, new_rel):
     stem = PurePosixPath(rel).stem.casefold()
     unique = sum(1 for other, _ in files if PurePosixPath(other).stem.casefold() == stem) <= 1
     for other, full in files:
-        text = full.read_bytes().decode("utf-8")          # byte-exact: CRLF notes stay CRLF (VERIFY M4)
-        new_text = _relink(text, rel, new_rel, bare_names=unique)
+        text = new_text = full.read_bytes().decode("utf-8")          # byte-exact: CRLF notes stay CRLF (VERIFY M4)
+        for old in dict.fromkeys((rel, asked)):         # links may spell an NFD-stored name either way
+            new_text = _relink(new_text, old, new_rel, bare_names=unique)
         if new_text != text:
-            updates[other] = new_text
-    return src, dst, updates
+            updates[new_rel if other == rel else other] = new_text
+    return rel, src, new_rel, dst, updates
 
 
 def rename_note(user, rel, new_rel, preview=False, base_sha=None, guard=None):
     """Rename / move with link update in one commit. ``guard(affected)`` (the caller's rights check)
     runs under the vault lock on the freshly pulled state, before anything is written."""
-    rel, new_rel = _norm(rel), _norm(new_rel)
+    rel, new_rel = _norm(rel), unicodedata.normalize("NFC", _norm(new_rel))      # new names are always NFC (R4.5)
     for r in (rel, new_rel):
         md_path(Path("/tmp/vault-check"), r)
     if preview:
         def reader(root):
-            _, _, updates = _rename_plan(root, rel, new_rel)
-            return {"path": new_rel, "affected": sorted(new_rel if p == rel else p for p in updates)}
+            *_, target, _dst, updates = _rename_plan(root, rel, new_rel)
+            return {"path": target, "affected": sorted(updates)}
         return vault_read(user, reader)
 
     def operation(root):
-        src, dst, updates = _rename_plan(root, rel, new_rel)
+        source, src, target, dst, updates = _rename_plan(root, rel, new_rel)
         _check_base(src, rel, base_sha)
         if guard:
-            guard(sorted(new_rel if p == rel else p for p in updates))
+            guard(sorted(updates))
         dst.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dst)
-        changed = [rel, new_rel]
         for other, text in updates.items():
-            target = new_rel if other == rel else other
-            md_path(root, target).write_bytes(text.encode("utf-8"))
-            changed.append(target)
-        return sorted(set(changed)), {"path": new_rel, "updated": sorted(set(new_rel if p == rel else p for p in updates))}
+            md_path(root, other).write_bytes(text.encode("utf-8"))
+        return sorted({source, target, *updates}), {"path": target, "updated": sorted(updates), "source": source}
 
     result = vault_apply(user, operation, f"notes: rename {rel} → {new_rel} via site")
-    _reindex(user, changed=[new_rel, *[p for p in result["updated"] if p != new_rel]], removed=[rel])
+    _reindex(user, changed=[result["path"], *[p for p in result["updated"] if p != result["path"]]],
+             removed=[result.pop("source")])
     return result
 
 
