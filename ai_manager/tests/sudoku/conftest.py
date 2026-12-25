@@ -1,0 +1,13 @@
+"""Sudoku tests reuse the e2e fixtures (live server users, logged-in page), like tests/acceptance."""
+from tests.e2e.conftest import browser_errors, e2e_user, logged_page  # noqa: F401
+
+# The owner's game of 25.12 (docs/specs/sudoku.md, section 5): givens, solution, and the position where
+# singles + locked candidates + naked subsets up to 4 + X-Wing + Swordfish get stuck.
+REF_GIVENS = "900000010004009800000000007506003000030800602000020004063090400090300000000008001"
+REF_SOLUTION = "958734216674219853312685947526473189439851672781926534863197425195342768247568391"
+REF_STUCK = "900000210004209800002000947526003189439800672000926534063090400090300700240068391"
+
+
+def cell(name):
+    """«с3к7» → index 0..80."""
+    return (int(name[1]) - 1) * 9 + int(name[3]) - 1
