@@ -7,6 +7,7 @@ their own tests in ``test_mcp_v2.py``): ``append_to_note`` writes before a trail
 ``create_note`` does not repeat an H1 / «🔗» line that ``content`` already has; ``create_note`` with a
 ``content`` that starts with frontmatter saves it as is (main wrapped it into a second header).
 """
+import datetime
 import json
 import os
 import re
@@ -26,7 +27,9 @@ FIXTURE_IDS = {"t7k2m9", "a1b2c3", "zz9yy8"}
 def _normalise(value):
     """Dates of today, generated task ids and content hashes differ per run: replace them by placeholders."""
     text = json.dumps(value, ensure_ascii=False, sort_keys=True)
-    text = text.replace(timezone.localdate().isoformat(), "<today>")
+    # notes are dated in the site's time zone, task lines by the machine's clock: around midnight they differ
+    for today in {timezone.localdate().isoformat(), datetime.date.today().isoformat()}:
+        text = text.replace(today, "<today>")
     text = re.sub(r"\b[0-9a-f]{64}\b", "<sha>", text)
     text = re.sub(r'"db-\d+"', '"db-<pk>"', text)          # tasks without 🆔 yet: the id is a database key
     ids = []
