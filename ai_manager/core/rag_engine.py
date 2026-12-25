@@ -12,6 +12,7 @@
 #   next model of the chain is tried, then (Auto-Hybrid only) local Ollama;
 # * explicit messages when the vault sync failed or the index is empty;
 # * the model that really answered is logged and stored per user.
+import json
 import os
 import time
 import requests
@@ -19,7 +20,7 @@ import logging
 import chromadb
 from django.conf import settings as django_settings
 from django.utils import timezone
-from llama_index.core import VectorStoreIndex, SimpleDirectoryReader, StorageContext, Settings
+from llama_index.core import VectorStoreIndex, SimpleDirectoryReader, Settings
 from llama_index.core.llms import ChatMessage as LLMMessage, MessageRole
 from llama_index.core.vector_stores.types import ExactMatchFilter, FilterCondition, MetadataFilters
 from llama_index.vector_stores.chroma import ChromaVectorStore
@@ -67,15 +68,6 @@ MSG_QUOTA = ("System Notification: The daily limit of the cloud models is exhaus
 MSG_MODELS_UNAVAILABLE = ("System Error: none of the configured Gemini models answered — "
                           "check GEMINI_MODEL_* (scripts/list_gemini_models.py lists the models of your key).")
 NON_ANSWER_PREFIXES = ("System ", "⚠️", "❌")
-
-
-def _vault_documents(notes_dir):
-    """Load the vault's notes for embedding: same walker as search (no .git/.obsidian/.trash, hidden
-    folders or symlinks), so a committed symlink can never pull a file from outside the vault into AI answers."""
-    from pathlib import Path
-    from .notes_service import _walk_md
-    files = [str(full) for rel, full in _walk_md(Path(notes_dir)) if not any(p.startswith(".") for p in rel.split("/"))]
-    return SimpleDirectoryReader(input_files=files).load_data() if files else []
 
 
 def ollama_url():
@@ -168,6 +160,7 @@ def reset_chat_engine(user_id=None):
         _user_chat_engines.clear()
         _user_indexes.clear()
         _user_llms.clear()
+        _seen_generation.clear()
 
 
 # get_user_paths lives in core.paths (light module, B-38); re-exported here.
@@ -331,32 +324,160 @@ def _record_model(user_settings, label):
         logger.warning("Could not store last model: %s.", type(error).__name__)
 
 
-def _open_index(paths, sync_success):
-    """Open (or build) the user's Chroma-backed index. Returns (index, vector_count)."""
-    db = chromadb.PersistentClient(path=DB_DIR)
-    chroma_collection = _collection(db, paths["collection_name"])
-    vector_store = ChromaVectorStore(chroma_collection=chroma_collection)
-    storage_context = StorageContext.from_defaults(vector_store=vector_store)
+# --- keeping the vector index in step with the vault (connector-v2, Б8) ------------------------
+#
+# The Chroma folder is shared by several processes (gunicorn workers, the MCP connector). A manifest
+# next to it records which version of every note is indexed ({path: [mtime_ns, size]}) and a
+# generation number that grows with every change of the index:
+# * sync_index() re-embeds exactly the notes that differ from the manifest — whoever changed them
+#   (an Obsidian edit pulled by any process, the tasks note, a write of another process). The old
+#   code called refresh_ref_docs() on an index without a docstore, which inserted the WHOLE vault
+#   again for every new chat session.
+# * a running process does not see what another process wrote into Chroma (its client keeps the
+#   index in memory), so each process remembers the generation it loaded and re-opens its client
+#   when the manifest shows a newer one (_client()).
+# * index writes are serialised by a file lock; the manifest is replaced atomically.
 
-    if chroma_collection.count() == 0:
-        logger.info("Vector collection empty; building initial index.")
-        documents = []
-        if sync_success and os.path.exists(paths["notes_dir"]):
-            documents = _vault_documents(paths["notes_dir"])
-        if documents:
-            index = VectorStoreIndex.from_documents(documents, storage_context=storage_context)
-            logger.info("Vector index created: documents=%s.", len(documents))
-        else:
-            index = VectorStoreIndex.from_vector_store(vector_store)
-    else:
-        logger.info("Vector collection loaded: vectors=%s.", chroma_collection.count())
-        index = VectorStoreIndex.from_vector_store(vector_store)
-        # Smart sync: refresh_ref_docs re-embeds only new or changed documents.
-        if sync_success and os.path.exists(paths["notes_dir"]):
-            documents = _vault_documents(paths["notes_dir"])
-            refreshed = index.refresh_ref_docs(documents)
-            logger.info("Vector index refreshed: updated=%s.", sum(refreshed))
-    return index, chroma_collection.count()
+INDEX_SYNC_LIMIT = 20       # notes a search may re-embed on its own; a bigger difference waits for the chat
+_seen_generation = {}       # {user id: manifest generation loaded into this process's Chroma client}
+
+
+def _manifest_file(paths):
+    return os.path.join(DB_DIR, f"{paths['collection_name']}.manifest.json")
+
+
+def _read_manifest(paths):
+    """The manifest of the index made with the CURRENT embedding model, else None."""
+    try:
+        with open(_manifest_file(paths), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("model") != EMBED_MODEL_NAME or not isinstance(data.get("files"), dict):
+        return None
+    return data
+
+
+def _write_manifest(paths, files, generation):
+    os.makedirs(DB_DIR, exist_ok=True)
+    target = _manifest_file(paths)
+    temporary = f"{target}.{os.getpid()}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump({"model": EMBED_MODEL_NAME, "generation": generation, "files": files}, handle, ensure_ascii=False)
+    os.replace(temporary, target)           # atomic: a reader sees the old or the new manifest, never half of one
+
+
+def _vault_state(notes_dir):
+    """{vault-relative path: [mtime_ns, size]} of the notes that belong in the index: the same walker
+    as search (no .git/.obsidian/.trash, hidden folders or symlinks), so a committed symlink can never
+    pull a file from outside the vault into AI answers."""
+    from pathlib import Path
+    from .notes_service import _walk_md
+    state = {}
+    for rel, full in _walk_md(Path(notes_dir)):
+        if any(part.startswith(".") for part in rel.split("/")):
+            continue
+        try:
+            stat = full.stat()
+        except OSError:
+            continue
+        state[rel] = [stat.st_mtime_ns, stat.st_size]
+    return state
+
+
+def _index_lock(paths, timeout):
+    from .vault_writer import vault_lock
+    return vault_lock(os.path.join(DB_DIR, f"{paths['collection_name']}.index"), timeout=timeout)
+
+
+def _client(user, paths):
+    """This process's Chroma client; re-opened when another process changed the index since we loaded it."""
+    manifest = _read_manifest(paths)
+    generation = manifest["generation"] if manifest else None
+    # (a user this process has not looked at yet counts as changed once the client exists for somebody else)
+    if _seen_generation and _seen_generation.get(user.id, "unseen") != generation:
+        from chromadb.api.shared_system_client import SharedSystemClient
+        SharedSystemClient.clear_system_cache()         # running holders keep their (stale) system; new clients load from disk
+        _user_indexes.pop(user.id, None)
+        _user_chat_engines.pop(user.id, None)
+        logger.info("Vector index changed by another process; client re-opened.")
+    _seen_generation[user.id] = generation
+    return chromadb.PersistentClient(path=DB_DIR)
+
+
+def _apply_changes(paths, collection, changed, removed):
+    """Drop the vectors of these notes and embed the changed ones again. Returns how many were embedded."""
+    from pathlib import Path
+    root = Path(paths["notes_dir"])
+    for rel in ([*changed, *removed] if collection.count() else []):       # nothing to drop while building from scratch
+        full = root / rel
+        for candidate in {str(full), str(full.resolve()), os.path.abspath(str(full))}:
+            collection.delete(where={"file_path": candidate})
+    existing = [str(root / rel) for rel in changed if (root / rel).is_file() and not (root / rel).is_symlink()]
+    if existing:
+        index = VectorStoreIndex.from_vector_store(ChromaVectorStore(chroma_collection=collection))
+        for document in SimpleDirectoryReader(input_files=existing).load_data():
+            index.insert(document)
+    return len(existing)
+
+
+def sync_index(user, limit=None):
+    """Bring the vector index in step with the vault files: re-embed the notes that differ from the manifest.
+
+    ``limit`` (searches): stay light — do nothing when the index is busy, has no manifest yet (an
+    index of unknown age is rebuilt by the chat, once) or more than ``limit`` notes differ.
+    Returns the number of notes brought up to date, None when skipped.
+    """
+    from .vault_writer import VaultError
+    paths = get_user_paths(user)
+    if not os.path.isdir(paths["notes_dir"]):
+        return None
+    current = _vault_state(paths["notes_dir"])
+    manifest = _read_manifest(paths)
+    if manifest is not None and manifest["files"] == current:
+        return 0                                    # the usual case: no lock, no embedding model
+    if limit is not None and manifest is None:
+        return None
+    try:
+        with _index_lock(paths, timeout=0 if limit is not None else 240):      # below the gunicorn request timeout
+            manifest = _read_manifest(paths)        # another process may have done the work meanwhile
+            if manifest is not None and manifest["files"] == current:
+                return 0
+            ensure_embed_model()
+            client = _client(user, paths)
+            collection = _collection(client, paths["collection_name"])
+            known = manifest["files"] if manifest else {}
+            if manifest is None or (known and collection.count() == 0):
+                if limit is not None:
+                    return None
+                if collection.count():              # made before the manifest existed: duplicates, deleted notes
+                    logger.info("Vector index of unknown age; rebuilding it once.")
+                    client.delete_collection(paths["collection_name"])
+                    collection = _collection(client, paths["collection_name"])
+                known = {}
+            changed = [rel for rel, version in current.items() if known.get(rel) != version]
+            removed = [rel for rel in known if rel not in current]
+            if limit is not None and len(changed) + len(removed) > limit:
+                return None
+            _apply_changes(paths, collection, changed, removed)
+            generation = (manifest or {}).get("generation", 0) + 1
+            _write_manifest(paths, current, generation)
+            _seen_generation[user.id] = generation
+            _user_indexes.pop(user.id, None)        # the cached index may point at a dropped collection
+            _user_chat_engines.pop(user.id, None)
+            logger.info("Vector index synced: changed=%s removed=%s.", len(changed), len(removed))
+            return len(changed) + len(removed)
+    except VaultError:                              # locked by another process (a search does not wait)
+        return None
+
+
+def _open_index(user, paths, sync_success):
+    """Open the user's Chroma-backed index, synced with the vault first. Returns (index, vector_count)."""
+    if sync_success:
+        sync_index(user)
+    collection = _collection(_client(user, paths), paths["collection_name"])
+    index = VectorStoreIndex.from_vector_store(ChromaVectorStore(chroma_collection=collection))
+    return index, collection.count()
 
 
 def _retrieve_chunks(index, query, selected_files, top_k, sources=None):
@@ -439,10 +560,17 @@ def ask_second_brain(user_query, user, selected_files=None, history=None, smart=
             reset_chat_engine(user.id)
             session = None
 
+        if session is not None:
+            # Notes changed since the last question (an Obsidian edit pulled meanwhile, another process)?
+            # sync_index / _client drop the cached session when the index moved on.
+            sync_index(user)
+            _client(user, paths)
+            session = _user_chat_engines.get(user.id)
+
         if session is None:
             sync_success = sync_obsidian_repo(user_settings.github_repo_url, user_settings.github_token,
                                               paths["notes_dir"])
-            index, vectors = _open_index(paths, sync_success)
+            index, vectors = _open_index(user, paths, sync_success)
             _user_indexes[user.id] = index
             session = _Session(use_local_ai, sync_success, vectors)
             _user_chat_engines[user.id] = session
@@ -544,41 +672,45 @@ def reindex_notes(user, changed=(), removed=()):
     deleted (matched by file name + path metadata), then changed notes that still exist
     are read and inserted again. Used after edits made by the site, the agent or the API.
     """
-    from pathlib import Path
     paths = get_user_paths(user)
-    root = Path(paths["notes_dir"])
-    targets = [p for p in list(changed) + list(removed) if str(p).lower().endswith(".md")]
-    if not targets:
+    changed = [str(p) for p in changed if str(p).lower().endswith(".md")]
+    removed = [str(p) for p in removed if str(p).lower().endswith(".md")]
+    if not changed and not removed:
         return 0
     ensure_embed_model()
-    db = chromadb.PersistentClient(path=DB_DIR)
-    collection = _collection(db, paths["collection_name"])
-    for rel in targets:
-        full = (root / rel)
-        for candidate in {str(full), str(full.resolve()), os.path.abspath(str(full))}:
-            collection.delete(where={"file_path": candidate})
-    existing = [str(root / rel) for rel in changed if (root / rel).is_file() and not (root / rel).is_symlink()]
-    if existing:
-        vector_store = ChromaVectorStore(chroma_collection=collection)
-        index = VectorStoreIndex.from_vector_store(vector_store)
-        for document in SimpleDirectoryReader(input_files=existing).load_data():
-            index.insert(document)
+    # A short wait only: this runs inside the request that saved the note. If another process holds the
+    # index (e.g. it is building it), the manifest still shows the old version and the next sync catches up.
+    with _index_lock(paths, timeout=5):
+        collection = _collection(_client(user, paths), paths["collection_name"])
+        count = _apply_changes(paths, collection, changed, removed)
+        manifest = _read_manifest(paths)
+        if manifest is not None:        # never created here: only a full sync knows that the whole index is right
+            state = _vault_state(paths["notes_dir"])
+            for rel in [*changed, *removed]:
+                if rel in state:
+                    manifest["files"][rel] = state[rel]
+                else:
+                    manifest["files"].pop(rel, None)
+            _write_manifest(paths, manifest["files"], manifest["generation"] + 1)
+            _seen_generation[user.id] = manifest["generation"] + 1
     _user_chat_engines.pop(user.id, None)       # cached session sees the new vectors on next question
-    logger.info("Re-indexed notes: changed=%s removed=%s.", len(existing), len(list(removed)))
-    return len(existing)
+    logger.info("Re-indexed notes: changed=%s removed=%s.", count, len(removed))
+    return count
 
 
 def semantic_search(user, query, top_k=SIMILARITY_TOP_K):
     """Top-k notes by meaning from the user's existing vector index, without an LLM (MCP search_notes).
 
     Returns ``[{"path", "title", "snippet"}]`` with vault-relative paths; an empty or missing index → [].
-    Builds nothing: the index is filled by the chat and by ``reindex_notes`` after every write.
+    Builds nothing: the index is made by the chat; here only a small difference from the vault
+    (up to INDEX_SYNC_LIMIT notes, e.g. an Obsidian edit just pulled) is caught up.
     """
     from pathlib import Path
     paths = get_user_paths(user)
     root = Path(paths["notes_dir"]).resolve()
     ensure_embed_model()
-    collection = _collection(chromadb.PersistentClient(path=DB_DIR), paths["collection_name"])
+    sync_index(user, limit=INDEX_SYNC_LIMIT)
+    collection = _collection(_client(user, paths), paths["collection_name"])
     if collection.count() == 0:
         return []
     index = VectorStoreIndex.from_vector_store(ChromaVectorStore(chroma_collection=collection))
