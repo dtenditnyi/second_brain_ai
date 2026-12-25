@@ -374,7 +374,7 @@ def default_note(title, tags, today, content="", moc=DEFAULT_MOC, note_type="not
     it are kept instead of adding the title / MOC line a second time."""
     lines = [line for line in content.splitlines() if line.strip()] if dedupe else []
     has_h1 = bool(lines) and lines[0].startswith("# ")
-    has_moc = bool(lines) and lines[-1].lstrip().startswith("🔗")
+    has_moc = bool(lines) and lines[-1].lstrip().startswith("🔗") and "[[" in lines[-1]
     body = (f"---\ntags: [{', '.join(tags)}]\ntype: {note_type}\nstatus: {status}\ndate: {today.isoformat()}\n"
             f"aliases: {fm.render_value(list(aliases))}\n---\n")
     if has_h1:
@@ -409,7 +409,12 @@ def _ready_frontmatter_tags(content):
         raise NoteError(f"frontmatter не разбирается как YAML: {getattr(error, 'problem', None) or 'ошибка'}.") from None
     if meta is not None and not isinstance(meta, dict):
         raise NoteError("frontmatter должен быть набором строк «ключ: значение».")
-    return fm.tags_of(meta or {})
+    tags = (meta or {}).get("tags")
+    # plain strings only: a nested structure (YAML anchors) could be huge once turned into text
+    if tags is not None and not isinstance(tags, str) and not (
+            isinstance(tags, list) and all(isinstance(tag, str) for tag in tags)):
+        raise NoteError("tags во frontmatter: список строк.")
+    return fm.tags_of({"tags": tags})
 
 
 def create_note(user, folder, title, template=None, tags=None, moc=None, content="", today=None,

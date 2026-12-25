@@ -50,6 +50,9 @@ def test_create_note_with_ready_frontmatter_is_saved_as_is(owner, ctx, remote, t
     ("---\ntags:\n  - nope\n---\n# X\n", "nope"),
     ("---\ntags: [planning, ai\ntype: daily\n---\n# X\n", "frontmatter"),          # broken YAML
     ("---\n- просто список\n---\n# X\n", "frontmatter"),
+    ("---\ntags: [[ai, dev], planning]\n---\n# X\n", "tags"),                        # tags must be plain strings
+    ("---\na: &a [x, x, x]\nb: &b [*a, *a, *a]\ntags: [*b, *b]\n---\n# X\n", "tags"),
+    ("---\n\nэто была черта, а не шапка\n", "frontmatter"),
 ])
 def test_create_note_checks_ready_frontmatter(owner, ctx, remote, content, word):
     before = files(remote)
@@ -82,11 +85,20 @@ def test_create_note_header_arguments(owner, ctx, remote, tmp_path):
 
 
 @pytest.mark.parametrize("bad", [{"note_type": "daily\nstatus: x"}, {"status": "a: b"}, {"moc": "A]] [[B"},
-                                 {"moc": "A\nB"}, {"aliases": ["ok", "bad\nline"]}, {"aliases": ["x"] * 11}])
+                                 {"moc": "A\nB"}, {"aliases": ["ok", "bad\nline"]}, {"aliases": ["x"] * 11},
+                                 {"aliases": ["Project [2026]"]}, {"aliases": ["x {y}"]}])
 def test_create_note_rejects_header_values_that_would_break_the_note(owner, ctx, remote, bad):
     before = files(remote)
     assert tool_error(mcp_server.create_note, "Черновик", ctx=ctx, **bad)
     assert files(remote) == before
+
+
+@pytest.mark.parametrize("aliases", [["Суббота", "a, b"], ["it's: fine", "#tag", "- dash", "true"]])
+def test_create_note_header_is_always_valid_yaml(owner, ctx, remote, tmp_path, aliases):
+    import yaml
+    made = mcp_server.create_note("Черновик", ctx=ctx, tags=["ai"], note_type="daily", aliases=aliases)
+    header = vh.remote_file(remote, made["path"], tmp_path).split("---\n")[1]
+    assert yaml.safe_load(header)["aliases"] == aliases
 
 
 def test_create_note_does_not_repeat_h1_and_moc_line(owner, ctx, remote, tmp_path):
@@ -99,10 +111,12 @@ def test_create_note_does_not_repeat_h1_and_moc_line(owner, ctx, remote, tmp_pat
 
 
 def test_create_note_keeps_a_later_heading_or_link_line_and_still_adds_its_own(owner, ctx, remote, tmp_path):
-    """Only an H1 at the very top / a «🔗» line at the very end count as «already there»."""
+    """Only an H1 at the very top / a «🔗 [[…]]» line at the very end count as «already there»."""
     made = mcp_server.create_note("Конспект", ctx=ctx, content="вступление\n\n# Раздел\n\n🔗 [[Университет]]\n\nконец")
     text = vh.remote_file(remote, made["path"], tmp_path)
     assert "---\n# Конспект\n\nвступление\n" in text and text.endswith("конец\n\n🔗 [[Главная (Home)]]\n")
+    made = mcp_server.create_note("Ссылка", ctx=ctx, content="текст\n\n🔗 https://example.com/page")
+    assert vh.remote_file(remote, made["path"], tmp_path).endswith("🔗 https://example.com/page\n\n🔗 [[Главная (Home)]]\n")
 
 
 def test_create_note_old_call_is_unchanged(owner, ctx, remote, tmp_path):

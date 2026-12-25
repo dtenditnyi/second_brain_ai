@@ -326,9 +326,9 @@ def create_note(title: str, ctx: Context, folder: str = "", content: str = "", t
                             "the '🔗 [[…]]' line into the text, or pass content without frontmatter.")
         if moc and (len(moc) > 150 or re.search(r"[\[\]|#^\r\n]", moc)):
             raise ToolError("moc: a note name without [ ] | # ^ or line breaks.")
-        if aliases is not None and (not isinstance(aliases, list) or len(aliases) > 10
-                                    or not all(isinstance(a, str) and a.strip() for a in aliases)):
-            raise ToolError("aliases: up to 10 non-empty strings.")
+        if aliases is not None and (not isinstance(aliases, list) or len(aliases) > 10 or not all(
+                isinstance(a, str) and a.strip() and not re.search(r"[\[\]{}\r\n]", a) for a in aliases)):
+            raise ToolError("aliases: up to 10 non-empty strings without [ ] { } or line breaks.")
         path = notes_service.create_note(
             token.user, folder=_clean(folder, md=False), title=clean_title, tags=list(tags or []), content=text,
             moc=str(moc or "").strip() or None, note_type=note_type, status=status, aliases=aliases,
