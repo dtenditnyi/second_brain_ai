@@ -139,6 +139,7 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'core',
+    'sudoku',
 ]
 
 # Request/response middleware establishes sessions, authentication, CSRF, and security headers.

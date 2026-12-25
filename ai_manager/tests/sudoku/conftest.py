@@ -11,3 +11,18 @@ REF_STUCK = "9000002100042098000020009475260031894398006720009265340630904000903
 def cell(name):
     """«с3к7» → index 0..80."""
     return (int(name[1]) - 1) * 9 + int(name[3]) - 1
+
+
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import pytest  # noqa: E402
+
+POOL_FILE = Path(__file__).resolve().parents[2] / "sudoku" / "data" / "pool.json"
+
+
+@pytest.fixture(scope="session")
+def pool_solved():
+    """Every bundled puzzle with its logic solution — solved once for all pool and soundness tests."""
+    from sudoku.engine.solver import solve_logic
+    return [(puzzle, solve_logic(puzzle["givens"])) for puzzle in json.loads(POOL_FILE.read_text(encoding="utf-8"))]
