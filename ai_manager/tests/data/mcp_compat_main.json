@@ -1,0 +1,231 @@
+{
+ "append": {
+  "appended": true,
+  "path": "06 - Daily/2026 by weeks/Year 2 Semester 1/Fifth week of 2nd year.md"
+ },
+ "append_missing": "Заметка не найдена.",
+ "archive": {
+  "archived_from": "00 - Maps of content/Университет.md",
+  "links_updated": [],
+  "path": "07 - Archives/00 - Maps of content/Университет.md"
+ },
+ "archive_with_sha": "Conflict: the note changed since you read it (current sha <sha>). Call read_note again, merge, and retry with the new sha.",
+ "commits": [
+  "tasks: update <id3>",
+  "tasks: add Без срока",
+  "tasks: add Позвонить в деканат",
+  "notes: rename 00 - Maps of content/Университет.md → 07 - Archives/00 - Maps of content/Университет.md via site",
+  "notes: edit 06 - Daily/2026 by weeks/Year 2 Semester 1/Fifth week of 2nd year.md via site",
+  "claude: append to 06 - Daily/2026 by weeks/Year 2 Semester 1/Fifth week of 2nd year.md",
+  "notes: create Пустая.md via site",
+  "notes: create 05 - Fleeting/Идея с телефона.md via site",
+  "seed vault"
+ ],
+ "create": {
+  "created": true,
+  "path": "05 - Fleeting/Идея с телефона.md"
+ },
+ "create_bad_tag": "Тег «nope» не разрешён. Разрешены: university, dsa, physics, databases, economics, electronics, romanian, nuclear, dev, ai, homelab, driving, cooking, sport, health, finance, planning, games, books, personal, obsidian, fun.",
+ "create_existing": "Такая заметка уже есть.",
+ "create_minimal": {
+  "created": true,
+  "path": "Пустая.md"
+ },
+ "files": {
+  ".obsidian/app.json": "{}\n",
+  "00 - Maps of content/Главная (Home).md": "---\ntags: [planning]\ntype: moc\nstatus: active\ndate: 2026-09-01\naliases: [Home]\n---\n# 🏠 Главная\n\n> [!info] Карта хранилища\n> Отсюда всё начинается.\n\n- [[Университет]]\n- [[Проекты (MOC)]]\n",
+  "01 - Projects/🎯 Цели и планы/Задачи.md": "---\ntags: [planning]\ntype: tasks-db\nstatus: active\ndate: 2026-11-01\naliases: [Задачи, Tasks]\n---\n# 🎯 Задачи\n\nЛичный текст владельца — не трогать.\n\n```dataview\nTASK FROM \"01 - Projects\" WHERE !completed\n```\n\n## 📥 Входящие\n- [ ] Сдать лабу по физике 📅 2026-11-14 ⏫ #university ➕ 2026-11-11 🆔 t7k2m9\n- [/] Дописать отчёт 🔼 #dev 🆔 a1b2c3 ⏳ 2026-11-12\n    - [ ] подзадача без ID 🆔 <id1>\n- [ ] Задача без ID #planning 🆔 <id2>\n- [x] Позвонить в деканат 📅 2026-12-01 ⏫ #university ➕ <today> ✅ <today> 🆔 <id3>\n- [ ] Без срока 🔼 ➕ <today> 🆔 <id4>\n\n## ✅ Выполнено\n- [x] Купить книги #books 🆔 zz9yy8 ✅ 2026-11-05\n\n🔗 [[Главная (Home)]]\n",
+  "01 - Projects/🚀 Активные/Second Brain.md": "---\ntags: [dev, ai]\ntype: project\nstatus: active\ndate: 2026-10-01\naliases: [SB]\n---\n# 🚀 Second Brain\n\n- [x] Аудит\n- [/] Round 3\n\n🔗 [[Проекты (MOC)]]\n",
+  "05 - Fleeting/Идея с телефона.md": "---\ntags: [ai]\ntype: note\nstatus: active\ndate: <today>\naliases: []\n---\n# Идея с телефона\n\nТекст\n\n🔗 [[Главная (Home)]]\n",
+  "06 - Daily/2026 by weeks/Year 2 Semester 1/Fifth week of 2nd year.md": "---\ntags: [planning]\ntype: weekly\ndate: 2026-10-27\n---\n# Неделя 5\n\n- [ ] Повторить DSA\n- строка из Claude\nитог недели\n",
+  "07 - Archives/00 - Maps of content/Университет.md": "---\ntags: [university]\ntype: moc\nstatus: active\ndate: 2026-09-01\naliases: []\n---\n# 🎓 Университет\n\n| Предмет | Статус |\n|---|---|\n| Физика | 🔥 |\n\n🔗 [[Главная (Home)]]\n",
+  "99 - Templates/Template_Weekly.md": "---\ntype: weekly\n---\n# <% tp.date.now() %>\n",
+  "Пустая.md": "---\ntags: []\ntype: note\nstatus: active\ndate: <today>\naliases: []\n---\n# Пустая\n\n🔗 [[Главная (Home)]]\n"
+ },
+ "list_folder": {
+  "folder": "01 - Projects",
+  "folders": [
+   "01 - Projects/🎯 Цели и планы",
+   "01 - Projects/🚀 Активные"
+  ],
+  "notes": [],
+  "notes_total": 0
+ },
+ "list_recent": {
+  "folder": "",
+  "keys": [
+   "modified",
+   "name",
+   "path"
+  ],
+  "paths": [
+   "00 - Maps of content/Главная (Home).md",
+   "00 - Maps of content/Университет.md",
+   "01 - Projects/🎯 Цели и планы/Задачи.md",
+   "01 - Projects/🚀 Активные/Second Brain.md",
+   "06 - Daily/2026 by weeks/Year 2 Semester 1/Fifth week of 2nd year.md"
+  ]
+ },
+ "list_root": {
+  "folder": "",
+  "folders": [
+   "00 - Maps of content",
+   "01 - Projects",
+   "06 - Daily",
+   "99 - Templates"
+  ],
+  "notes": [],
+  "notes_total": 0
+ },
+ "read": {
+  "content": "---\ntags: [dev, ai]\ntype: project\nstatus: active\ndate: 2026-10-01\naliases: [SB]\n---\n# 🚀 Second Brain\n\n- [x] Аудит\n- [/] Round 3\n\n🔗 [[Проекты (MOC)]]\n",
+  "path": "01 - Projects/🚀 Активные/Second Brain.md",
+  "sha": "<sha>"
+ },
+ "search": {
+  "query": "Аудит",
+  "semantic_matches": [],
+  "text_matches": [
+   {
+    "name": "Second Brain",
+    "path": "01 - Projects/🚀 Активные/Second Brain.md",
+    "snippet": "# 🚀 Second Brain  - [x] Аудит - [/] Round 3  🔗 [[Проекты (MOC)]] "
+   }
+  ]
+ },
+ "search_limit": 2,
+ "task_add": {
+  "task": {
+   "due": "2026-12-01",
+   "id": "<id3>",
+   "path": "01 - Projects/🎯 Цели и планы/Задачи.md",
+   "priority": "high",
+   "priority_raw": "high",
+   "state": "todo",
+   "status": "open",
+   "synced": true,
+   "tags": [
+    "university"
+   ],
+   "text": "Позвонить в деканат"
+  }
+ },
+ "task_add_bad_date": "due: дата YYYY-MM-DD.",
+ "task_add_minimal": {
+  "task": {
+   "due": null,
+   "id": "<id4>",
+   "path": "01 - Projects/🎯 Цели и планы/Задачи.md",
+   "priority": "normal",
+   "priority_raw": "medium",
+   "state": "todo",
+   "status": "open",
+   "synced": true,
+   "tags": [],
+   "text": "Без срока"
+  }
+ },
+ "task_complete": {
+  "task": {
+   "due": "2026-12-01",
+   "id": "<id3>",
+   "path": "01 - Projects/🎯 Цели и планы/Задачи.md",
+   "priority": "high",
+   "priority_raw": "high",
+   "state": "done",
+   "status": "done",
+   "synced": true,
+   "tags": [
+    "university"
+   ],
+   "text": "Позвонить в деканат"
+  }
+ },
+ "task_complete_missing": "Задачи nope00 нет.",
+ "tasks_all_limit": 2,
+ "tasks_done": {
+  "tasks": [
+   {
+    "due": null,
+    "id": "zz9yy8",
+    "path": "01 - Projects/🎯 Цели и планы/Задачи.md",
+    "priority": "normal",
+    "priority_raw": "medium",
+    "state": "done",
+    "status": "done",
+    "synced": true,
+    "tags": [
+     "books"
+    ],
+    "text": "Купить книги"
+   }
+  ],
+  "tasks_note": "01 - Projects/🎯 Цели и планы/Задачи.md"
+ },
+ "tasks_open": {
+  "tasks": [
+   {
+    "due": "2026-11-14",
+    "id": "t7k2m9",
+    "path": "01 - Projects/🎯 Цели и планы/Задачи.md",
+    "priority": "high",
+    "priority_raw": "high",
+    "state": "todo",
+    "status": "open",
+    "synced": true,
+    "tags": [
+     "university"
+    ],
+    "text": "Сдать лабу по физике"
+   },
+   {
+    "due": null,
+    "id": "a1b2c3",
+    "path": "01 - Projects/🎯 Цели и планы/Задачи.md",
+    "priority": "normal",
+    "priority_raw": "medium",
+    "state": "in_progress",
+    "status": "open",
+    "synced": true,
+    "tags": [
+     "dev"
+    ],
+    "text": "Дописать отчёт"
+   },
+   {
+    "due": null,
+    "id": "db-<pk>",
+    "path": "01 - Projects/🎯 Цели и планы/Задачи.md",
+    "priority": "normal",
+    "priority_raw": "medium",
+    "state": "todo",
+    "status": "open",
+    "synced": true,
+    "tags": [],
+    "text": "подзадача без ID"
+   },
+   {
+    "due": null,
+    "id": "db-<pk>",
+    "path": "01 - Projects/🎯 Цели и планы/Задачи.md",
+    "priority": "normal",
+    "priority_raw": "medium",
+    "state": "todo",
+    "status": "open",
+    "synced": true,
+    "tags": [
+     "planning"
+    ],
+    "text": "Задача без ID"
+   }
+  ],
+  "tasks_note": "01 - Projects/🎯 Цели и планы/Задачи.md"
+ },
+ "update": {
+  "path": "06 - Daily/2026 by weeks/Year 2 Semester 1/Fifth week of 2nd year.md",
+  "saved": true,
+  "sha": "<sha>"
+ },
+ "update_bad_sha": "base_sha must be the 64-character sha returned by read_note.",
+ "update_conflict": "Conflict: the note changed since you read it (current sha <sha>). Call read_note again, merge, and retry with the new sha."
+}
