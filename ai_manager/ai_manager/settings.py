@@ -335,6 +335,8 @@ ALLOWED_TAGS = [t.strip() for t in (os.getenv('ALLOWED_TAGS') or
                 'driving,cooking,sport,health,finance,planning,games,books,personal,obsidian,fun').split(',') if t.strip()]
 # REST API: requests per minute per token.
 API_RATE_LIMIT_PER_MINUTE = _env_int('API_RATE_LIMIT_PER_MINUTE', 60)
+# REST API call journal (ApiCallLog): rows older than this are deleted on the next call; 0 = keep everything.
+API_LOG_KEEP_DAYS = _env_int('API_LOG_KEEP_DAYS', 90)
 # --- Night security review (docs/security/REVIEW.md) ------------------------------------
 # S-1: protocols git may use for vault remotes (GIT_ALLOW_PROTOCOL). Tests add "file" for local bare repos.
 VAULT_GIT_PROTOCOLS = os.getenv('VAULT_GIT_PROTOCOLS') or 'https'

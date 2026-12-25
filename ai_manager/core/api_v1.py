@@ -129,6 +129,9 @@ def _log_call(token, request, status, started):
     try:
         ApiCallLog.objects.create(token=token, method=request.method[:10], path=request.path[:200], status=status,
                                   duration_ms=int((time.monotonic() - started) * 1000))
+        keep = int(getattr(settings, "API_LOG_KEEP_DAYS", 90) or 0)      # like the MCP journal (mcp_server._log)
+        if keep > 0:
+            ApiCallLog.objects.filter(created_at__lt=timezone.now() - _dt.timedelta(days=keep)).delete()
         token.touch()
     except Exception as error:  # the answer matters more than the journal
         logger.warning("API call log failed: %s.", type(error).__name__)
