@@ -29,7 +29,10 @@
                 <span class="text-muted">Operator:</span>
                 <span class="text-accent font-bold">{{ request.user.username }}</span>
             </div>
-            <a href="{% url 'logout' %}" class="touch-44 btn btn-danger btn-sm uppercase tracking-wider">Disengage</a>
+            <form method="post" action="{% url 'logout' %}">
+                {% csrf_token %}
+                <button type="submit" class="touch-44 btn btn-danger btn-sm uppercase tracking-wider">Disengage</button>
+            </form>
         </div>
     </header>
 

@@ -4,6 +4,7 @@ from django.contrib.auth import login, logout
 from django.contrib.auth.forms import UserCreationForm, AuthenticationForm
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.http import HttpResponseRedirect
+from django.views.decorators.http import require_POST
 import logging
 import time
 
@@ -117,6 +118,7 @@ def login_view(request):
 # Terminate the current Django session and send the browser to the login page.
 # Parameters: request is the active authenticated or anonymous HTTP request.
 # Returns: an HTTP redirect to the login route.
+@require_POST            # with the CSRF token: a link on another site must not sign the owner out
 def logout_view(request):
     logout(request)
     response = redirect('login')

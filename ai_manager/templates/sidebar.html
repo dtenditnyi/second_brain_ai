@@ -31,9 +31,12 @@
                     </li>
                 {% endif %}
                 <li class="mt-4 border-t border-line pt-4">
-                    <a href="{% url 'logout' %}" class="flex items-center gap-3 min-h-11 px-4 py-2.5 rounded-lg text-danger hover:bg-danger/10 transition-colors">
-                        <span aria-hidden="true">🚪</span> Log Out
-                    </a>
+                    <form method="post" action="{% url 'logout' %}">
+                        {% csrf_token %}
+                        <button type="submit" class="flex items-center gap-3 w-full min-h-11 px-4 py-2.5 rounded-lg text-left text-danger hover:bg-danger/10 transition-colors cursor-pointer">
+                            <span aria-hidden="true">🚪</span> Log Out
+                        </button>
+                    </form>
                 </li>
             {% else %}
                 <li>
