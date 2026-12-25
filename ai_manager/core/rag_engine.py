@@ -439,7 +439,9 @@ def sync_index(user, limit=None):
     if limit is not None and manifest is None:
         return None
     try:
-        with _index_lock(paths, timeout=0 if limit is not None else 240):      # below the gunicorn request timeout
+        # A search never waits. The chat waits for the first build (it has nothing to answer from), but
+        # only briefly once an index exists: it then answers from that index and catches up next time.
+        with _index_lock(paths, timeout=0 if limit is not None else (240 if manifest is None else 10)):
             manifest = _read_manifest(paths)        # another process may have done the work meanwhile
             if manifest is not None and manifest["files"] == current:
                 return 0
@@ -682,10 +684,10 @@ def reindex_notes(user, changed=(), removed=()):
     # index (e.g. it is building it), the manifest still shows the old version and the next sync catches up.
     with _index_lock(paths, timeout=5):
         collection = _collection(_client(user, paths), paths["collection_name"])
+        state = _vault_state(paths["notes_dir"])        # before embedding: a file changed meanwhile is caught later
         count = _apply_changes(paths, collection, changed, removed)
         manifest = _read_manifest(paths)
         if manifest is not None:        # never created here: only a full sync knows that the whole index is right
-            state = _vault_state(paths["notes_dir"])
             for rel in [*changed, *removed]:
                 if rel in state:
                     manifest["files"][rel] = state[rel]

@@ -5,6 +5,11 @@ from django.conf import settings
 from django.db import migrations, models
 
 
+def drop_refused_rows(apps, schema_editor):
+    """Reverse step: rows without a user cannot exist once the column is NOT NULL again."""
+    apps.get_model("core", "McpCallLog").objects.filter(user__isnull=True).delete()
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -19,4 +24,6 @@ class Migration(migrations.Migration):
             field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE,
                                     related_name='mcp_calls', to=settings.AUTH_USER_MODEL),
         ),
+        # listed after the field change, so that on a rollback it runs BEFORE the column is made NOT NULL
+        migrations.RunPython(migrations.RunPython.noop, drop_refused_rows),
     ]

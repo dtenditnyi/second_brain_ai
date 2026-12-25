@@ -46,7 +46,8 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
   Journal `McpCallLog` → `/claude-log/`. Guide: `docs/CLAUDE_CONNECTOR.md`. Tests: `tests/test_mcp_connector.py` (real uvicorn + `mcp.Client`).
 - Connector v2 (2026-12-25): 13 tools (+ `edit_note`, `move_note`, `task_update`; `create_note` keeps ready frontmatter,
   `append_to_note` before «🔗» / under `heading`). Write logic stays in `notes_service` behind flags (`as_is`, `dedupe`,
-  `before_moc`, `heading`, `guard`) so REST/editor behave as before. Tests: `tests/test_mcp_v2.py`; old calls are pinned
+  `before_moc`, `heading`) so REST/editor keep their output; names resolve like Obsidian for everyone
+  (`notes_service.disk_rel`: NFC + case-insensitive against the directory listing). Tests: `tests/test_mcp_v2.py`; old calls are pinned
   by `tests/test_mcp_compat.py` + `tests/data/mcp_compat_main.json` (recorded on main — do not re-record casually).
 - Rights are checked twice: by the tool on the request, and in `vault_writer.vault_apply` on the paths really changed
   (`CHANGE_GUARD`, set in `mcp_server._call`). Refused `/mcp` requests are journaled (`log_unauthorized`, user = NULL).

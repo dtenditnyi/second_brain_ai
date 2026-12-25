@@ -118,7 +118,7 @@ def knock(owner):
     """Send one request to the /mcp auth wrapper; returns what it answered. The SDK app behind it must not be reached."""
     from core import mcp_server
     from tests.test_mcp_connector import run_async
-    mcp_server._unauthorized_times.clear()
+    [times.clear() for times in mcp_server._unauthorized_times.values()]
 
     def send_request(token="", cf_ip="203.0.113.5", peer="172.18.0.4", method="POST", path="/mcp"):
         sent = []
@@ -135,7 +135,7 @@ def knock(owner):
         run_async(mcp_server.BearerAuth(inner)(scope, None, send))
         return sent
     yield send_request
-    mcp_server._unauthorized_times.clear()
+    [times.clear() for times in mcp_server._unauthorized_times.values()]
 
 
 def refused_rows():
@@ -169,6 +169,14 @@ def test_token_guessing_cannot_fill_the_journal(knock, raw):
     assert knock(token=raw) == ["reached the SDK"] and len(refused_rows()) == 10     # a valid token is not a row
 
 
+def test_requests_without_a_token_cannot_hide_token_guessing(knock):
+    """Each kind has its own cap: a scanner sending bare requests does not use up the rows for wrong tokens."""
+    for _ in range(25):
+        knock()
+    knock(token="sb_guess")
+    assert [row.detail for row in refused_rows()] == ["no token"] * 10 + ["wrong token"]
+
+
 def test_refused_rows_expire_with_the_journal(knock, settings):
     from core.models import McpCallLog
     knock(token="sb_old")
@@ -196,7 +204,7 @@ def test_claude_log_shows_refused_requests_to_the_superuser_only(knock, owner, r
 def test_refused_request_over_real_http_is_journaled(server_url, owner):
     import httpx2
     from core import mcp_server
-    mcp_server._unauthorized_times.clear()
+    [times.clear() for times in mcp_server._unauthorized_times.values()]
     headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"secret": "BODY-SECRET"}}
     assert httpx2.post(server_url, headers=headers, json=body).status_code == 401                # like the healthcheck
@@ -300,6 +308,14 @@ def test_links_in_either_spelling_follow_a_note_stored_under_an_nfd_name(vuser, 
         "[[Растяжка]] и [[Растяжка]] и [[05 - Fleeting/Растяжка|так]] и [[05 - Fleeting/Растяжка]]\n")
 
 
+def test_rest_folders_lists_a_folder_stored_under_an_nfd_name(bot, remote, tmp_path):
+    inside = f"05 - Fleeting/{NFD_NAME}/Внутри.md"
+    vh.commit_and_push(vh.clone(remote, tmp_path / "ios"), inside, "# x\n")
+    listed = Api(bot)("get", "/api/v1/folders/", path=f"05 - Fleeting/{NFC_NAME}")
+    assert listed.status_code == 200 and listed.json()["notes"] == [inside]
+    assert Api(bot)("get", "/api/v1/folders/", path="нет такой").status_code == 404
+
+
 def test_mcp_list_notes_finds_a_folder_stored_under_an_nfd_name(owner, raw, remote, tmp_path):
     from core import mcp_server
     from tests.test_mcp_connector import Ctx
@@ -341,6 +357,17 @@ def test_dataview_blocks_of_one_note_share_a_time_budget(slow_blocks, monkeypatc
     assert html.count("dataview-list") == 3                       # started at 0 s, 1 s and 2 s
     assert html.count("Лимит времени Dataview на заметку") == 2   # the rest say why they are empty…
     assert html.count("LIST FROM #planning") == 2                 # …and show their query
+
+
+@pytest.mark.parametrize("where", ["callout", "embed"])
+def test_dataview_budget_also_covers_blocks_in_callouts_and_embedded_notes(slow_blocks, monkeypatch, where):
+    """Found by the final review: blocks inside callouts ran without the note's deadline."""
+    monkeypatch.setattr(dataview, "NOTE_TIME_LIMIT", 2.5)
+    callout = "> [!note] блок\n> ```dataview\n> LIST FROM #planning\n> ```\n\n"
+    files = {**vh.FIXTURE_VAULT, **{f"inner{i}.md": BLOCK for i in range(8)}}
+    text = callout * 8 if where == "callout" else "".join(f"![[inner{i}]]\n\n" for i in range(8))
+    html = render.render_note(".", "a.md", text, notes_from(files))["html"]
+    assert html.count("dataview-list") == 3 and html.count("Лимит времени Dataview на заметку") == 5
 
 
 def test_dataview_note_budget_does_not_touch_ordinary_notes(slow_blocks):

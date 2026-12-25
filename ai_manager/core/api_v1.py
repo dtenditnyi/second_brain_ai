@@ -172,7 +172,8 @@ def _is_final(response):
     return True
 
 
-# Hash of (token, Idempotency-Key) of the request being run: written as a commit trailer, so a retry
+# Tag of the request being run (see request_tag: token + Idempotency-Key + fingerprint, or the site's
+# capture client id): written as a commit trailer, so a retry
 # after a push that reached GitHub but timed out finds its own commit instead of writing again (R4.5).
 _IDEM_TAG = contextvars.ContextVar("sb_idem_tag", default=None)
 
@@ -716,6 +717,8 @@ def folders(request, token, data):
     need(token, "read")
     folder = clean_folder(request.GET.get("path", ""))
     root = _root(token.user)
+    if folder:                              # as spelled on disk (a folder stored under an NFD name, R4.5)
+        folder = notes_service.disk_rel(root, folder)
     base = notes_service.md_path(root, f"{folder}/x.md" if folder else "x.md").parent
     if not base.is_dir():
         raise ApiError(404, "not_found", "Папка не найдена.")
@@ -773,10 +776,10 @@ def capture_text(user, text, target="inbox", token=None):
             if target != "inbox":
                 raise ApiError(404, "not_found", "Недельная заметка исчезла, повторите.")
             current = _new_inbox(now.date())
-        full = notes_service.md_path(root, rel)
+        real, full = notes_service.note_on_disk(root, rel)
         full.parent.mkdir(parents=True, exist_ok=True)
         full.write_bytes(notes_service.insert_before_moc(current, entry).encode("utf-8"))
-        return [rel], None
+        return [real], None
 
     landed, commit = _apply(user, operation, _idem_trailer(f"api: capture to {rel}" if token is not None
                                                            else f"site: capture to {rel}"))

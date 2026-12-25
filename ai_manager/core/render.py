@@ -206,7 +206,8 @@ def _callout(ctx, lines, first_line_no):
     fold = head.group(2)
     css = CALLOUT_ALIAS.get(kind, kind if kind in CALLOUT_ICONS else "note")
     title = head.group(3).strip() or kind.capitalize()
-    inner = _render_body(ctx.root, ctx.notes, "\n".join(lines[1:]), ctx.depth, ctx.seen, None, line_offset=None)
+    inner = _render_body(ctx.root, ctx.notes, "\n".join(lines[1:]), ctx.depth, ctx.seen, None, line_offset=None,
+                         deadline=ctx.deadline)
     title_html = _md_inline(ctx, title)
     icon = CALLOUT_ICONS.get(kind, "✏️")
     if fold:

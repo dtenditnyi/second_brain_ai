@@ -173,7 +173,7 @@ def _log(token, tool, note, ok, detail, started):
 
 UNAUTHORIZED = "unauthorized"
 UNAUTHORIZED_PER_MINUTE = 10            # journal rows per minute: guessing tokens must not fill the database
-_unauthorized_times = collections.deque()
+_unauthorized_times = {True: collections.deque(), False: collections.deque()}   # wrong token / no token
 _unauthorized_lock = threading.Lock()
 
 
@@ -182,12 +182,13 @@ def log_unauthorized(ip, method, has_token):
     path either — an address may carry a secret (security question Q-9, variant B)."""
     from .models import McpCallLog
     now = time.monotonic()
+    times = _unauthorized_times[bool(has_token)]    # separate caps: scanners without a token must not hide token guessing
     with _unauthorized_lock:                # the connector is one process (uvicorn --workers 1)
-        while _unauthorized_times and now - _unauthorized_times[0] > 60:
-            _unauthorized_times.popleft()
-        if len(_unauthorized_times) >= UNAUTHORIZED_PER_MINUTE:
+        while times and now - times[0] > 60:
+            times.popleft()
+        if len(times) >= UNAUTHORIZED_PER_MINUTE:
             return
-        _unauthorized_times.append(now)
+        times.append(now)
     try:
         McpCallLog.objects.create(token=None, user=None, tool=UNAUTHORIZED, ok=False,
                                   note=f"{ip} {method}"[:300], detail="wrong token" if has_token else "no token")
