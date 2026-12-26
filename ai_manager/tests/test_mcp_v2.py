@@ -736,12 +736,13 @@ def test_instructions_and_docs_name_every_tool():
     doc = (Path(__file__).resolve().parents[2] / "docs" / "CLAUDE_CONNECTOR.md").read_text(encoding="utf-8")
     for tool in TOOLS:
         assert f"`{tool}`" in doc, tool
-    for tool in ("edit_note", "move_note", "task_update", "append_to_note"):
-        assert tool in mcp_server.INSTRUCTIONS
+    for tool in TOOLS:                                            # all 16, the sudoku ones too
+        assert tool in mcp_server.INSTRUCTIONS, tool
 
 
 TOOLS = ["search_notes", "read_note", "list_notes", "create_note", "append_to_note", "update_note", "edit_note",
-         "move_note", "archive_note", "tasks_list", "task_add", "task_update", "task_complete"]
+         "move_note", "archive_note", "tasks_list", "task_add", "task_update", "task_complete",
+         "sudoku_games", "sudoku_game", "sudoku_stats"]                    # the sudoku section (sudoku/mcp_tools.py)
 
 
 # --------------------------------------------------------------------------- real server + SDK client
@@ -758,7 +759,8 @@ def test_tool_list_and_schemas_over_http(server_url, raw):
         "search_notes": ["query"], "read_note": ["path"], "list_notes": [], "create_note": ["title"],
         "append_to_note": ["path", "text"], "update_note": ["base_sha", "content", "path"], "archive_note": ["path"],
         "tasks_list": [], "task_add": ["text"], "task_complete": ["task_id"],
-        "edit_note": ["base_sha", "edits", "path"], "move_note": ["new_path", "path"], "task_update": ["task_id"]}
+        "edit_note": ["base_sha", "edits", "path"], "move_note": ["new_path", "path"], "task_update": ["task_id"],
+        "sudoku_games": [], "sudoku_game": ["game_id"], "sudoku_stats": []}
     # arguments of the 10 original tools as on main: all still there; only these optional ones were added
     old = {"search_notes": {"query", "limit"}, "read_note": {"path"}, "list_notes": {"folder", "recent", "limit"},
            "create_note": {"title", "folder", "content", "tags"}, "append_to_note": {"path", "text"},

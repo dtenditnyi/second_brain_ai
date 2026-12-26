@@ -1,0 +1,90 @@
+{% extends 'base.html' %}
+{% load static sudoku_tags %}
+
+{% block title %}Second Brain - Судоку: статистика{% endblock %}
+{% block mobile_title %}Судоку{% endblock %}
+
+{% block content %}
+<!-- Statistics over finished games. Games with hints are counted apart; there are no scores and no awards. -->
+<link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
+<main class="px-4 py-6 sm:p-8 max-w-4xl mx-auto w-full">
+  <header class="mb-6 flex flex-wrap items-center gap-x-3 gap-y-2">
+    <h1 class="text-2xl font-bold text-fg flex-1 min-w-40">Статистика судоку</h1>
+    <a class="btn btn-ghost btn-sm" href="{% url 'sudoku_home' %}">← К партиям</a>
+    {% if export_from %}<a class="btn btn-ghost btn-sm" href="{% url 'sudoku_api_export' %}?from={{ export_from|date:'Y-m-d' }}&amp;to={{ export_to|date:'Y-m-d' }}" download>Скачать JSON</a>{% endif %}
+  </header>
+
+  {% if not total.games %}
+  <p class="glass-card card p-5 text-muted">Законченных партий пока нет — статистика появится после первой.</p>
+  {% else %}
+  <dl class="sdk-stats mb-6">
+    <div><dt>Партий</dt><dd>{{ total.games }}</dd></div>
+    <div><dt>Решено</dt><dd>{{ total.completed }}</dd></div>
+    <div><dt>Без подсказок</dt><dd>{{ total.clean.games }}</dd></div>
+    <div><dt>С подсказками</dt><dd>{{ total.assisted.games }}</dd></div>
+    <div><dt>Партий без ошибок</dt><dd>{% if no_error_share is None %}—{% else %}{{ no_error_share }}%{% endif %}</dd></div>
+    <div><dt>Пропусков на партию</dt><dd>{{ misses_per_game }}</dd></div>
+  </dl>
+
+  <section class="glass-card card p-4 mb-6 overflow-x-auto" aria-labelledby="sdk-levels-title">
+    <h2 id="sdk-levels-title" class="text-lg font-semibold text-fg mb-1">По уровням</h2>
+    <p class="text-xs text-muted mb-3">Время — только решённых партий. График — последние решённые партии без подсказок, от старых к новым; ниже — быстрее.</p>
+    <table id="sdk-stats-levels" class="sdk-table">
+      <thead>
+        <tr><th rowspan="2">Уровень</th><th colspan="4">Без подсказок</th><th colspan="3">С подсказками</th></tr>
+        <tr><th>Партий (решено)</th><th>Среднее</th><th>Лучшее</th><th>Время по партиям</th><th>Партий (решено)</th><th>Среднее</th><th>Лучшее</th></tr>
+      </thead>
+      <tbody>
+        {% for row in levels %}
+        <tr>
+          <th scope="row">{{ row.name }}</th>
+          <td>{{ row.clean.games }} ({{ row.clean.completed }})</td>
+          <td>{{ row.clean.avg_s|sdk_clock }}</td>
+          <td>{{ row.clean.best_s|sdk_clock }}</td>
+          <td>{% if row.points %}<svg class="sdk-spark" viewBox="0 0 100 30" role="img" aria-label="Время решённых партий: {% for p in row.points %}{{ p.time }}{% if not forloop.last %}, {% endif %}{% endfor %}">{% if row.line %}<polyline points="{{ row.line }}"></polyline>{% endif %}{% for p in row.points %}<circle cx="{{ p.x }}" cy="{{ p.y }}" r="2"><title>{{ p.time }}</title></circle>{% endfor %}</svg>{% else %}—{% endif %}</td>
+          <td>{{ row.assisted.games }} ({{ row.assisted.completed }})</td>
+          <td>{{ row.assisted.avg_s|sdk_clock }}</td>
+          <td>{{ row.assisted.best_s|sdk_clock }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="glass-card card p-4 mb-6" aria-labelledby="sdk-quality-title">
+    <h2 id="sdk-quality-title" class="text-lg font-semibold text-fg mb-1">Ошибки и пропуски</h2>
+    <p class="text-xs text-muted mb-3">По партиям без подсказок.</p>
+    <dl class="sdk-stats">
+      <div><dt>Ошибки</dt><dd>{{ total.errors }}</dd></div>
+      <div><dt>Промахи пальцем</dt><dd>{{ total.slips }}</dd></div>
+      <div><dt>Пропуски</dt><dd>{{ total.misses }}</dd></div>
+      <div><dt>Затупы</dt><dd>{{ total.stalls }}</dd></div>
+      <div><dt>Ошибки в заметках</dt><dd>{{ total.note_errors }}</dd></div>
+    </dl>
+    {% if total.assisted.games %}<p class="text-sm text-soft mt-3">С подсказками (отдельно): ошибок {{ total.assisted.errors }} · пропусков {{ total.assisted.misses }} · затупов {{ total.assisted.stalls }}</p>{% endif %}
+  </section>
+
+  <section class="glass-card card p-4 mb-6" aria-labelledby="sdk-tech-title">
+    <h2 id="sdk-tech-title" class="text-lg font-semibold text-fg mb-1">Техники</h2>
+    <p class="text-xs text-muted mb-3">По партиям без подсказок. Названы предположительно: это самое простое объяснение хода, которое нашёл решатель.</p>
+    <h3 class="text-sm font-semibold text-fg mb-1">Где застревал</h3>
+    {% if stuck %}<ul id="sdk-stuck" class="text-sm text-soft mb-3">{% for name, count in stuck %}<li>{{ name }} — {{ count }}</li>{% endfor %}</ul>{% else %}<p class="text-sm text-muted mb-3">Затупов не найдено.</p>{% endif %}
+    <h3 class="text-sm font-semibold text-fg mb-1">Что применял чаще всего</h3>
+    {% if used %}<ul class="text-sm text-soft">{% for name, count in used %}<li>{{ name }} — {{ count }}</li>{% endfor %}</ul>{% else %}<p class="text-sm text-muted">Пока нет данных.</p>{% endif %}
+  </section>
+
+  <section class="glass-card card p-4 overflow-x-auto" aria-labelledby="sdk-weeks-title">
+    <h2 id="sdk-weeks-title" class="text-lg font-semibold text-fg mb-3">По неделям</h2>
+    <table class="sdk-table">
+      <caption class="text-xs text-muted text-left mb-2">Ошибки, пропуски и затупы — по партиям без подсказок.</caption>
+      <thead><tr><th>Неделя</th><th>Партий</th><th>Без подсказок: среднее</th><th>С подсказками: среднее</th><th>Ошибки</th><th>Пропуски</th><th>Затупы</th></tr></thead>
+      <tbody>
+        {% for week in weeks %}
+        <tr><th scope="row">{{ week.week }}</th><td>{{ week.games }}</td><td>{{ week.clean.avg_s|sdk_clock }}</td><td>{{ week.assisted.avg_s|sdk_clock }}</td><td>{{ week.errors }}</td><td>{{ week.misses }}</td><td>{{ week.stalls }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

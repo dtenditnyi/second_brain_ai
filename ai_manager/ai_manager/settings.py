@@ -139,6 +139,7 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'core',
+    'sudoku',
 ]
 
 # Request/response middleware establishes sessions, authentication, CSRF, and security headers.
@@ -390,3 +391,14 @@ MCP_LOG_KEEP_DAYS = _env_int('MCP_LOG_KEEP_DAYS', 90)
 MCP_SEMANTIC_SEARCH = os.getenv('MCP_SEMANTIC_SEARCH', 'True') == 'True'
 # Browsers may only call /mcp from these origins (claude.ai calls server-side, without Origin).
 MCP_ALLOWED_ORIGINS = _env_list('MCP_ALLOWED_ORIGINS', ['https://claude.ai'])
+
+# --- Sudoku (app `sudoku`, docs/specs/sudoku.md) ---------------------------------------------------
+# The site runs in UTC; the week of a report and all sudoku dates use this zone.
+SUDOKU_TZ = os.getenv('SUDOKU_TZ', 'Europe/Bucharest')
+# Vault folder of the weekly note «Судоку — неделя ГГГГ-WНН.md».
+SUDOKU_REPORT_FOLDER = os.getenv('SUDOKU_REPORT_FOLDER', '02 - Areas/Games/Sudoku')
+# Base address for replay links in the weekly note and MCP answers (empty = the path as text).
+SUDOKU_SITE_URL = os.getenv('SUDOKU_SITE_URL', CSRF_TRUSTED_ORIGINS[0] if CSRF_TRUSTED_ORIGINS else '').rstrip('/')
+# Analysis thresholds in seconds: a stall, a missed simple move, a finger slip.
+SUDOKU_ANALYSIS = {'stall_s': _env_int('SUDOKU_STALL_S', 45), 'miss_s': _env_int('SUDOKU_MISS_S', 60),
+                   'slip_s': _env_int('SUDOKU_SLIP_S', 3)}

@@ -22,6 +22,7 @@ urlpatterns = [
     path('admin/login/', admin_login_redirect),
     # Django's built-in administrative site is mounted separately from Core Matrix.
     path('admin/', admin.site.urls),
+    path('sudoku/', include('sudoku.urls')),
     # Delegate application pages and APIs to the core URL namespace.
     path('', include('core.urls')),
 ]

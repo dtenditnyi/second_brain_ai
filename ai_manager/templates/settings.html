@@ -244,6 +244,8 @@
           <button type="button" id="twofa-disable" class="btn btn-danger min-h-11 {% if not config.totp_enabled %}hidden{% endif %}">Отключить 2FA</button>
         </div>
       </section>
+
+      {% load sudoku_tags %}{% sudoku_settings_block %}
     </div>
   </main>
 
@@ -251,4 +253,5 @@
   <script src="{% static 'js/settings.js' %}"></script>
   <script src="{% static 'js/api_tokens.js' %}"></script>
   <script src="{% static 'js/twofa.js' %}"></script>
+  <script src="{% sudoku_asset 'js/sudoku_settings.js' %}"></script>
 {% endblock %}

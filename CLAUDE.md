@@ -44,7 +44,7 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
   uvicorn process `ai_manager/mcp_asgi.py` (compose service `mcp`, :8001, entrypoint role `mcp`). Token scope `claude`,
   `BearerAuth` ASGI wrapper + per-tool re-auth from `ctx.headers`; writes only via notes_service/tasks_service.
   Journal `McpCallLog` → `/claude-log/`. Guide: `docs/CLAUDE_CONNECTOR.md`. Tests: `tests/test_mcp_connector.py` (real uvicorn + `mcp.Client`).
-- Connector v2 (2026-12-25): 13 tools (+ `edit_note`, `move_note`, `task_update`; `create_note` keeps ready frontmatter,
+- Connector v2 (2026-12-25): 13 note/task tools (+ `edit_note`, `move_note`, `task_update`; `create_note` keeps ready frontmatter,
   `append_to_note` before «🔗» / under `heading`). Write logic stays in `notes_service` behind flags (`as_is`, `dedupe`,
   `before_moc`, `heading`) so REST/editor keep their output; names resolve like Obsidian for everyone
   (`notes_service.disk_rel`: NFC + case-insensitive against the directory listing). Tests: `tests/test_mcp_v2.py`; old calls are pinned
@@ -58,6 +58,22 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
 - Async test code must go through `tests.test_mcp_connector.run_async` (Playwright leaves a loop in the main thread).
 - Security: `docs/security/REVIEW.md` / `QUESTIONS.md`; CSP via Django `SECURE_CSP` (inline scripts need `nonce="{{ csp_nonce }}"`),
   `REGISTRATION_OPEN`, login throttling, `VAULT_GIT_PROTOCOLS`, `manage.py check_vault_urls`.
+
+## Sudoku (app `sudoku`, `/sudoku/`)
+- Spec/plan/report: `docs/specs/sudoku.md`, `sudoku-plan.md`, `docs/reports/sudoku-summary.md`. Second Django app, same login.
+- `sudoku/engine/` (pure: grid, 18-technique logic solver, generator; no Django/AI), `sudoku/pool.py` + `data/pool.json`
+  (200 bundled puzzles; `manage.py sudoku_load_pool` / `sudoku_fill_pool`).
+- Game is event-sourced: `sudoku/game.py` reducer == the one in `static/js/sudoku_game.js` (shared cases
+  `tests/sudoku/reducer_cases.json`); `sudoku/services.py` (start, `ingest` of client-numbered events, hints, analysis cache,
+  replay frames, export). The solution NEVER goes to the browser or MCP before the game ends; hints are off by default
+  (`SudokuSettings`, block in site settings) and the server refuses a disabled kind (`tests/sudoku/test_sudoku_leaks.py`).
+- `sudoku/analysis.py` (mistakes/misses/stalls, no AI), `sudoku/reports.py` (weekly note via `vault_writer.vault_apply`, keeps
+  everything under `## 🤖 Разбор Claude`), `manage.py sudoku_tick` (compose service `sudoku-scheduler`),
+  `sudoku/mcp_tools.py` (read-only `sudoku_games/game/stats`, registered at the end of `core/mcp_server.py` through its
+  `_call` wrapper → 16 MCP tools in all; the list is pinned in `tests/test_mcp_v2.py::TOOLS`, `test_mcp_connector.py`, `sudoku/test_sudoku_mcp.py`,
+  `INSTRUCTIONS` and the table in `docs/CLAUDE_CONNECTOR.md`).
+- `services`, `reports`, `mcp_tools`, `sudoku_tick` must stay light: no import of `sudoku.views` / `core.views` (torch).
+- Tests: `tests/sudoku/` (e2e in `test_sudoku_e2e.py`; its `one_connection` fixture serialises DB access with the live server).
 
 ## Commands (run from `ai_manager/`, Windows venv at `../venv`)
 - Local server on a SQLite **copy** of the DB (never the prod DB). On a fresh checkout create the copy first

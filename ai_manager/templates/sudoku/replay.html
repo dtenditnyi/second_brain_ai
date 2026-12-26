@@ -1,0 +1,66 @@
+{% extends 'base.html' %}
+{% load static sudoku_tags %}
+
+{% block title %}Second Brain - Судоку: повтор{% endblock %}
+{% block mobile_title %}Судоку{% endblock %}
+
+{% block content %}
+<!-- Replay of a finished game: the frames come from the server (sudoku.services.frames), the script only shows them. -->
+<link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
+<main id="sdk-replay" class="px-4 py-6 sm:p-8 max-w-3xl mx-auto w-full" data-givens="{{ game.puzzle.givens }}" data-frames="{{ frames_json }}">
+  <header class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+    <h1 class="text-2xl font-bold text-fg flex-1 min-w-40">Повтор партии</h1>
+    <a class="btn btn-ghost btn-sm" href="{% url 'sudoku_home' %}">← К списку</a>
+    <a class="btn btn-ghost btn-sm" id="sdk-export" href="{% url 'sudoku_api_export' %}?game={{ game.pk }}" download>Скачать JSON</a>
+  </header>
+  <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm mb-4">
+    <span class="badge badge-accent">{{ level_name }}</span>
+    <span class="badge {% if game.status == 'completed' %}badge-success{% else %}badge-muted{% endif %}">{{ game.get_status_display }}</span>
+    {% if game.assisted %}<span class="badge badge-warning">с подсказками</span>{% endif %}
+    <span class="text-soft tabular-nums">{{ game.active_ms|sdk_time }}</span>
+    <span class="text-muted tabular-nums">{{ game.finished_at|sdk_local|date:"d.m.Y H:i" }}</span>
+  </p>
+
+  <dl id="sdk-metrics" class="sdk-stats mb-4">
+    <div><dt>Ошибки</dt><dd>{{ metrics.errors }}</dd></div>
+    <div><dt>Промахи пальцем</dt><dd>{{ metrics.slips }}</dd></div>
+    <div><dt>Пропуски</dt><dd>{{ metrics.misses }}</dd></div>
+    <div><dt>Затупы</dt><dd>{{ metrics.stalls }}</dd></div>
+    <div><dt>Ошибки в заметках</dt><dd>{{ metrics.note_errors }}</dd></div>
+    <div><dt>Без обоснования</dt><dd>{{ metrics.unexplained }}</dd></div>
+  </dl>
+
+  <div class="sdk-replay-wrap">
+    <div id="sdk-board" class="sdk-board" role="img" aria-label="Поле на выбранный момент">
+      {% for i in cells %}<div class="sdk-cell" data-cell="{{ i }}"></div>{% endfor %}
+    </div>
+  </div>
+
+  <section class="glass-card card p-4 my-4" aria-label="Перемотка">
+    <p id="sdk-replay-label" class="text-sm text-fg mb-2 tabular-nums" role="status" aria-live="polite"></p>
+    <div class="sdk-marks" aria-hidden="true">
+      {% for item in findings %}<span class="sdk-mark sdk-mark-{{ item.type }}" data-frame="{{ item.frame }}"></span>{% endfor %}
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="button" id="sdk-replay-prev" class="btn btn-ghost btn-sm min-h-11" aria-label="Шаг назад">←</button>
+      <input type="range" id="sdk-replay-slider" class="flex-1 min-w-0" min="0" max="{{ last_frame }}" value="{{ last_frame }}" step="1" aria-label="Момент партии">
+      <button type="button" id="sdk-replay-next" class="btn btn-ghost btn-sm min-h-11" aria-label="Шаг вперёд">→</button>
+    </div>
+  </section>
+
+  <section class="glass-card card p-4" aria-labelledby="sdk-findings-title">
+    <h2 id="sdk-findings-title" class="text-lg font-semibold text-fg mb-1">Разбор</h2>
+    <p class="text-xs text-muted mb-3">Техники названы предположительно: это самое простое объяснение хода, которое нашёл решатель.</p>
+    {% if findings %}
+    <ol id="sdk-findings" class="flex flex-col gap-1">
+      {% for item in findings %}
+      <li><button type="button" class="sdk-finding" data-frame="{{ item.frame }}" data-type="{{ item.type }}"><span class="sdk-mark sdk-mark-{{ item.type }}"></span><span class="text-muted tabular-nums">{{ item.t_ms|sdk_time }}</span><span>{{ item.text }}</span></button></li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="text-muted">Замечаний нет.</p>
+    {% endif %}
+  </section>
+</main>
+<script src="{% sudoku_asset 'js/sudoku_replay.js' %}"></script>
+{% endblock %}

@@ -284,7 +284,8 @@ def test_real_sdk_client_over_http(server_url, raw, remote, tmp_path):
     names, read, bad, made, tasks = run_async(_session(server_url, raw, scenario))
     assert names == sorted(["search_notes", "read_note", "list_notes", "create_note", "append_to_note", "update_note",
                             "archive_note", "tasks_list", "task_add", "task_complete",
-                            "edit_note", "move_note", "task_update"])            # the last three: connector v2
+                            "edit_note", "move_note", "task_update",             # connector v2
+                            "sudoku_games", "sudoku_game", "sudoku_stats"])      # sudoku section
     assert not read.is_error and "Second Brain" in read.structured_content["content"]
     assert bad.is_error
     assert not made.is_error
