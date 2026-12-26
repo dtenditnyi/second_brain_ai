@@ -31,6 +31,14 @@ def free_puzzles():
     return SudokuPuzzle.objects.filter(sudokugame__isnull=True)
 
 
+def drop_outdated():
+    """Delete the free puzzles that no longer look like their level (`generator.fits`). Returns how many.
+    A puzzle that was given to a game — finished or not — is never touched."""
+    old = [pk for pk, givens, level in free_puzzles().values_list("pk", "givens", "level") if not generator.fits(givens, level)]
+    free_puzzles().filter(pk__in=old).delete()
+    return len(old)
+
+
 def free_counts():
     counts = dict.fromkeys(LEVELS, 0)
     for level in free_puzzles().values_list("level", flat=True):
