@@ -52,6 +52,14 @@ def ctx(raw):
     return Ctx(raw)
 
 
+def run_async(coroutine):
+    """``asyncio.run`` in a thread of its own: in a full run Playwright's sync API (e2e tests) leaves an
+    event loop running in the main thread, where ``asyncio.run`` refuses to start."""
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coroutine).result()
+
+
 def tool_error(fn, *args, **kwargs):
     with pytest.raises(mcp_server.ToolError) as info:
         fn(*args, **kwargs)
@@ -157,7 +165,8 @@ def test_create_append_update_with_conflict_check(owner, ctx, remote, tmp_path):
     assert vh.remote_file(remote, rel, tmp_path).count("Текст") == 1
     mcp_server.append_to_note(rel, "- ещё строка", ctx=ctx)
     note = mcp_server.read_note(rel, ctx=ctx)
-    assert note["content"].rstrip().endswith("- ещё строка")
+    # connector v2 (А2): appended text goes before the closing «🔗 …» line, which stays last
+    assert note["content"].endswith("Текст\n- ещё строка\n\n🔗 [[Главная (Home)]]\n")
 
     # meanwhile the owner edits the note in Obsidian (another clone pushes)
     phone = vh.clone(remote, tmp_path / "phone")
@@ -272,9 +281,10 @@ def test_real_sdk_client_over_http(server_url, raw, remote, tmp_path):
         tasks = await client.call_tool("tasks_list", {})
         return names, read, bad, made, tasks
 
-    names, read, bad, made, tasks = asyncio.run(_session(server_url, raw, scenario))
+    names, read, bad, made, tasks = run_async(_session(server_url, raw, scenario))
     assert names == sorted(["search_notes", "read_note", "list_notes", "create_note", "append_to_note", "update_note",
-                            "archive_note", "tasks_list", "task_add", "task_complete"])
+                            "archive_note", "tasks_list", "task_add", "task_complete",
+                            "edit_note", "move_note", "task_update"])            # the last three: connector v2
     assert not read.is_error and "Second Brain" in read.structured_content["content"]
     assert bad.is_error
     assert not made.is_error
@@ -331,7 +341,7 @@ def test_non_http_scopes_are_refused():
         sent.append(message["type"])
 
     app = mcp_server.BearerAuth(inner)
-    asyncio.run(app({"type": "websocket", "headers": []}, None, send))
+    run_async(app({"type": "websocket", "headers": []}, None, send))
     assert sent == ["websocket.close"]
-    asyncio.run(app({"type": "lifespan"}, None, send))
+    run_async(app({"type": "lifespan"}, None, send))
     assert sent[-1] == "inner"

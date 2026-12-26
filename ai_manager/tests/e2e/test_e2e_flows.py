@@ -143,9 +143,13 @@ def test_notes_deep_link_from_chat(logged_page, live_server, e2e_user, isolated_
     assert "file=" not in p.url
 
 
-def test_logout(logged_page, live_server):
-    logged_page.get_by_role("link", name=re.compile("Log Out")).click()
+def test_logout(logged_page, live_server, browser_errors):
+    """Logout is a POST form with a CSRF token (a plain link could be triggered from another site)."""
+    logged_page.get_by_role("button", name=re.compile("Log Out")).click()
     logged_page.wait_for_url(re.compile(r"/login/"))
+    logged_page.goto(f"{live_server.url}/")
+    logged_page.wait_for_url(re.compile(r"/login/"))             # the session is really over
+    assert browser_errors == []
 
 
 def test_admin_matrix_edit_and_drop(page, live_server, e2e_admin, e2e_user, browser_errors):

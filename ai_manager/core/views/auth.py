@@ -4,6 +4,7 @@ from django.contrib.auth import login, logout
 from django.contrib.auth.forms import UserCreationForm, AuthenticationForm
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.http import HttpResponseRedirect
+from django.views.decorators.http import require_POST
 import logging
 import time
 
@@ -64,11 +65,9 @@ def _login_failed(request, username):
     from django.conf import settings
     from django.core.cache import cache
     for key in _login_fail_keys(request, username):
-        cache.add(key, 0, settings.LOGIN_FAIL_WINDOW)
-        try:
-            cache.incr(key)
-        except ValueError:                       # expired between add() and incr()
-            cache.set(key, 1, settings.LOGIN_FAIL_WINDOW)
+        # set(), not incr(): the database cache re-stores an incremented key with its default 5-minute
+        # timeout, which would shrink the window. (Each failure restarts the window — like the 2FA counter.)
+        cache.set(key, cache.get(key, 0) + 1, settings.LOGIN_FAIL_WINDOW)
 
 
 # Authenticate submitted credentials and create a Django login session on success.
@@ -117,6 +116,7 @@ def login_view(request):
 # Terminate the current Django session and send the browser to the login page.
 # Parameters: request is the active authenticated or anonymous HTTP request.
 # Returns: an HTTP redirect to the login route.
+@require_POST            # with the CSRF token: a link on another site must not sign the owner out
 def logout_view(request):
     logout(request)
     response = redirect('login')

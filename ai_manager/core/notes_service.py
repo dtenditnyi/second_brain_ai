@@ -19,11 +19,13 @@ import hashlib
 import logging
 import os
 import re
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 from django.conf import settings as dj_settings
 from django.utils import timezone
 
+from . import frontmatter as fm
 from . import tasks_md
 from .vault_writer import UnsafePath, VaultError, safe_path, vault_apply, vault_read
 
@@ -68,6 +70,39 @@ def md_path(root, rel):
         return safe_path(root, rel)
     except UnsafePath as error:
         raise NoteError(str(error)) from None
+
+
+def _fold(name):
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def disk_rel(root, rel):
+    """``rel`` as it is spelled on disk. A request names a note the way Obsidian resolves it — NFC,
+    whatever the letter case — while the file may be stored under an NFD name (iOS / isomorphic-git
+    clients, R4.5) or with other capitals. Every segment that is not there exactly is matched to a
+    sibling that is the same after NFC + casefold. So a new note lands in the existing folder, and
+    a «new» name that differs from an existing note only by case IS that note: two such files on
+    the Linux server are one file in a Windows / macOS clone, where the pull would overwrite the
+    owner's note. A part that exists nowhere (a really new note) stays as given."""
+    current, parts = Path(root), []
+    for part in rel.split("/"):
+        try:
+            names = os.listdir(current)
+        except OSError:                         # not there (yet), or not a folder
+            names = []
+        if part not in names:
+            wanted = _fold(part)
+            part = next((name for name in sorted(names) if _fold(name) == wanted), part)
+        parts.append(part)
+        current = current / part
+    return "/".join(parts)
+
+
+def note_on_disk(root, rel):
+    """(``rel`` as spelled on disk, its validated absolute path) — see ``disk_rel``."""
+    md_path(root, rel)
+    real = disk_rel(root, rel)
+    return real, md_path(root, real)
 
 
 def _norm(rel):
@@ -157,10 +192,9 @@ def read_note(user, rel):
     rel = _norm(rel)
 
     def reader(root):
-        path = md_path(root, rel) if rel.lower().endswith(".md") else None
-        if path is None:
+        if not rel.lower().endswith(".md"):
             raise NoteError("Открыть в редакторе можно только заметку .md.")
-        text = _read(path)
+        text = _read(note_on_disk(root, rel)[1])
         if text is None:
             raise NoteError("Заметка не найдена.", status=404)
         return {"path": rel, "content": text, "sha": sha(text)}
@@ -170,7 +204,7 @@ def read_note(user, rel):
 
 def _save_operation(rel, content, base_sha):
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         current = _read(path)
         current_sha = sha(current) if current is not None else None
         if current == content:                 # already saved (resend after a lost response): not a conflict
@@ -179,7 +213,7 @@ def _save_operation(rel, content, base_sha):
             raise NoteConflict(current or "", current_sha, diff_text(current or "", content, rel))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode("utf-8"))
-        return [rel], {"sha": sha(content)}
+        return [real], {"sha": sha(content)}
     return operation
 
 
@@ -235,6 +269,18 @@ def _stuck_save(user, rel):
 
 
 def flush_outbox(user):
+    """Send the owner's queued offline note saves (see ``_flush_outbox``). They are the owner's own
+    writes whoever triggers the flush — e.g. a task tool of the MCP connector syncing the tasks
+    note — so a caller's ``CHANGE_GUARD`` does not apply to them."""
+    from . import vault_writer
+    guard = vault_writer.CHANGE_GUARD.set(None)
+    try:
+        return _flush_outbox(user)
+    finally:
+        vault_writer.CHANGE_GUARD.reset(guard)
+
+
+def _flush_outbox(user):
     """Send queued offline note saves in order; a save whose base changed becomes a conflict copy.
 
     Offline / locked → stop and keep everything (retried later). Any other failure marks the row
@@ -315,28 +361,28 @@ def _check_base(path, rel, base_sha):
 
 def create_raw(user, rel, content, message):
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         if path.exists():
             raise NoteError("Такая заметка уже есть.")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode("utf-8"))
-        return [rel], rel
+        return [real], real
     result = vault_apply(user, operation, message)
-    _reindex(user, changed=[rel])
+    _reindex(user, changed=[result])
     return result
 
 
 # --------------------------------------------------------------------------- create
 
 def _validate_title(title):
-    title = " ".join(str(title or "").split())
+    title = unicodedata.normalize("NFC", " ".join(str(title or "").split()))     # new names are always NFC (R4.5)
     if not title or len(title) > 150 or _BAD_TITLE.search(title) or title.rstrip(" .") != title or title.startswith("."):
         raise NoteError("Недопустимое название заметки (без / \\ : * ? \" < > | # ^ [ ] и точки в конце).")
     return title
 
 
 def _validate_folder(folder):
-    folder = _norm(folder or "").strip("/")
+    folder = unicodedata.normalize("NFC", _norm(folder or "")).strip("/")
     if folder in ("", "."):
         return ""
     for part in folder.split("/"):
@@ -367,19 +413,73 @@ def render_template(text, title, today):
     return _TP_TITLE.sub(title, text)
 
 
-def default_note(title, tags, today, content="", moc=DEFAULT_MOC):
-    tag_list = ", ".join(tags)
-    body = (f"---\ntags: [{tag_list}]\ntype: note\nstatus: active\ndate: {today.isoformat()}\naliases: []\n---\n"
-            f"# {title}\n\n")
+def default_note(title, tags, today, content="", moc=DEFAULT_MOC, note_type="note", status="active", aliases=(),
+                 dedupe=False):
+    """The vault's standard note. ``dedupe``: an H1 that opens ``content`` and a «🔗 …» line that ends
+    it are kept instead of adding the title / MOC line a second time."""
+    lines = [line for line in content.splitlines() if line.strip()] if dedupe else []
+    has_h1 = bool(lines) and lines[0].startswith("# ")
+    has_moc = bool(lines) and lines[-1].lstrip().startswith("🔗") and "[[" in lines[-1]
+    body = (f"---\ntags: [{', '.join(tags)}]\ntype: {note_type}\nstatus: {status}\ndate: {today.isoformat()}\n"
+            f"aliases: {fm.render_value(list(aliases))}\n---\n")
+    if has_h1:
+        content = content.lstrip("\n")
+    else:
+        body += f"# {title}\n\n"
     if content:
         body += content.rstrip() + "\n\n"
-    return body + f"🔗 [[{moc or DEFAULT_MOC}]]\n"
+    return body.rstrip("\n") + "\n" if has_moc else body + f"🔗 [[{moc or DEFAULT_MOC}]]\n"
 
 
-def create_note(user, folder, title, template=None, tags=None, moc=None, content="", today=None):
-    """Create ``<folder>/<title>.md`` (optionally from ``99 - Templates/<template>.md``)."""
+_HEADER_WORD = re.compile(r"[\w-]{1,40}")
+
+
+def _header_word(value, default, field):
+    value = str(value or "").strip() or default
+    if not _HEADER_WORD.fullmatch(value):
+        raise NoteError(f"{field}: одно слово до 40 символов (буквы, цифры, «-», «_»).")
+    return value
+
+
+def _ready_frontmatter_tags(content):
+    """Tags of a note that comes with its own frontmatter; NoteError unless the frontmatter is
+    closed and is a valid YAML mapping."""
+    import yaml
+    if re.match(r"---\r?\n---[ \t]*(\r?\n|\Z)", content):           # an empty frontmatter is a closed one
+        return []
+    found = fm.split(content)
+    if found is None:
+        raise NoteError("content начинается с «---», но frontmatter не закрыт строкой «---».")
+    try:
+        meta = yaml.safe_load(found[0])
+    except yaml.YAMLError as error:
+        raise NoteError(f"frontmatter не разбирается как YAML: {getattr(error, 'problem', None) or 'ошибка'}.") from None
+    if meta is not None and not isinstance(meta, dict):
+        raise NoteError("frontmatter должен быть набором строк «ключ: значение».")
+    names = []
+    for key, tags in (meta or {}).items():
+        if str(key).lower() not in ("tags", "tag") or tags is None:        # Obsidian reads all these spellings
+            continue
+        # plain strings only: a nested structure (YAML anchors) could be huge once turned into text
+        if not isinstance(tags, str) and not (isinstance(tags, list) and all(isinstance(tag, str) for tag in tags)):
+            raise NoteError("tags во frontmatter: список строк.")
+        names += fm.tags_of({"tags": tags})
+    return names
+
+
+def create_note(user, folder, title, template=None, tags=None, moc=None, content="", today=None,
+                note_type=None, status=None, aliases=None, as_is=False, dedupe=False):
+    """Create ``<folder>/<title>.md`` (optionally from ``99 - Templates/<template>.md``).
+
+    ``as_is``: a ``content`` that opens with frontmatter is the whole note — checked (closed
+    frontmatter, allowed tags) and written unchanged. ``dedupe``: see ``default_note``.
+    """
     title = _validate_title(title)
     folder = _validate_folder(folder)
+    ready = as_is and re.match(r"---\r?\n", content) is not None      # a first line that is exactly «---»
+    if ready:
+        tasks_md.validate_tags(_ready_frontmatter_tags(content))
+    note_type, status = _header_word(note_type, "note", "note_type"), _header_word(status, "active", "status")
     tags = tasks_md.validate_tags(tags or [])
     today = today or timezone.localdate()
     rel = f"{folder}/{title}.md" if folder else f"{title}.md"
@@ -387,7 +487,7 @@ def create_note(user, folder, title, template=None, tags=None, moc=None, content
         template = _validate_title(template)          # a plain file name inside 99 - Templates
 
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         if path.exists():
             raise NoteError("Такая заметка уже есть.")
         if template:
@@ -400,35 +500,129 @@ def create_note(user, folder, title, template=None, tags=None, moc=None, content
                 text = text.rstrip("\n") + "\n\n" + content.rstrip() + "\n"
             if moc:
                 text = text.rstrip("\n") + f"\n\n🔗 [[{moc}]]\n"
+        elif ready:
+            text = content
         else:
-            text = default_note(title, tags, today, content, moc or DEFAULT_MOC)
+            text = default_note(title, tags, today, content, moc or DEFAULT_MOC, note_type, status, aliases or (), dedupe)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode("utf-8"))
-        return [rel], rel
+        return [real], real
 
     result = vault_apply(user, operation, f"notes: create {rel} via site")
-    _reindex(user, changed=[rel])
+    _reindex(user, changed=[result])
     return result
 
 
 # --------------------------------------------------------------------------- append (agent/API)
 
-def append_to_note(user, rel, text, message=None):
+def insert_before_moc(text, entry):
+    """Append, keeping a trailing «🔗 [[MOC]]» line last."""
+    body = text if text.endswith("\n") or not text else text + "\n"
+    lines = body.splitlines(keepends=True)
+    tail = len(lines)
+    while tail and not lines[tail - 1].strip():
+        tail -= 1
+    if tail and lines[tail - 1].lstrip().startswith("🔗"):
+        head = "".join(lines[: tail - 1]).rstrip("\n")
+        return (head + "\n" if head else "") + entry + "\n" + "".join(lines[tail - 1:])
+    return body + entry
+
+
+_ATX = re.compile(r"^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+_FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def _append_under_heading(text, heading, entry):
+    """``text`` with ``entry`` at the end of the section that ``heading`` opens. The heading must
+    match exactly one heading of the note (by its text; by its level too when given as «## …»)."""
+    wanted = heading.strip()
+    level, name = len(wanted) - len(wanted.lstrip("#")), wanted.lstrip("#").strip()
+    lines = text.splitlines(keepends=True)
+    start = 0
+    if lines and lines[0].strip() == "---":            # «# …» inside the frontmatter is a YAML comment
+        start = next((i + 1 for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+    heads, fence = [], ""
+    for i in range(start, len(lines)):
+        line = lines[i].rstrip("\r\n")
+        mark = _FENCE_LINE.match(line)
+        if fence:                           # inside a code block: only its own kind of fence closes it
+            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) and not mark.group(2).strip():
+                fence = ""
+        elif mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2)):
+            fence = mark.group(1)
+        elif match := _ATX.match(line):
+            heads.append((i, len(match.group(1)), match.group(2).strip()))
+    hits = [h for h in heads if h[2] == name and level in (0, h[1])]
+    if len(hits) != 1:
+        known = "; ".join("#" * depth + " " + title for _i, depth, title in heads[:40]) or "none"
+        raise NoteError(f"heading «{wanted}»: found {len(hits)} times in the note (must be exactly once); "
+                        f"nothing was written. Headings of the note: {known}")
+    at, depth, _ = hits[0]
+    end = next((i for i, lvl, _n in heads if i > at and lvl <= depth), len(lines))
+    section, rest = "".join(lines[:end]), "".join(lines[end:])
+    if not rest:
+        return insert_before_moc(section, entry)
+    return section.rstrip("\r\n") + "\n" + entry + "\n" + rest
+
+
+def append_to_note(user, rel, text, message=None, before_moc=False, heading=None, already=None):
+    """Append ``text`` to the very end; ``before_moc``: before a trailing «🔗 …» line;
+    ``heading``: at the end of that section (see ``_append_under_heading``).
+    ``already(root)`` true = an earlier try of this request is in the vault already: write nothing."""
     rel = _norm(rel)
     if not isinstance(text, str) or not text.strip():
         raise NoteError("Пустой текст.")
+    entry = text.rstrip("\n") + "\n"
 
     def operation(root):
-        path = md_path(root, rel)
+        if already and already(root):
+            return [], rel
+        real, path = note_on_disk(root, rel)
         current = _read(path)
         if current is None:
             raise NoteError("Заметка не найдена.", status=404)
-        new = current if current.endswith("\n") or not current else current + "\n"
-        new += text.rstrip("\n") + "\n"
+        if heading:
+            new = _append_under_heading(current, heading, entry)
+        elif before_moc:
+            new = insert_before_moc(current, entry)
+        else:
+            new = (current if current.endswith("\n") or not current else current + "\n") + entry
         path.write_bytes(new.encode("utf-8"))
-        return [rel], rel
+        return [real], rel
 
     result = vault_apply(user, operation, message or f"notes: append to {rel} via site")
+    _reindex(user, changed=[rel])
+    return result
+
+
+def edit_note(user, rel, edits, base_sha):
+    """Exact-text replacements ``[(old, new), …]`` applied in order, all or nothing. Every ``old``
+    must occur exactly once in the text at that moment. ``base_sha`` as in ``save_note``:
+    a note changed meanwhile → NoteConflict, nothing written. Returns {"sha": new sha}."""
+    rel = _norm(rel)
+
+    def operation(root):
+        real, path = note_on_disk(root, rel)
+        current = _read(path)
+        if current is None:
+            raise NoteError("Заметка не найдена.", status=404)
+        if sha(current) != base_sha:
+            raise NoteConflict(current, sha(current), "")
+        text = current
+        for number, (old, new) in enumerate(edits, 1):
+            count, at = 0, text.find(old)                   # overlapping matches count too («aa» in «aaa» = 2)
+            while at >= 0:
+                count, at = count + 1, text.find(old, at + 1)
+            if count != 1:
+                raise NoteError(f"edit {number}: old_text occurs {count} times in the note (must be exactly once); "
+                                "nothing was written.")
+            text = text.replace(old, new)
+        if text == current:
+            return [], {"sha": sha(text)}
+        path.write_bytes(text.encode("utf-8"))
+        return [real], {"sha": sha(text)}
+
+    result = vault_apply(user, operation, f"notes: edit {rel} via site")
     _reindex(user, changed=[rel])
     return result
 
@@ -440,12 +634,12 @@ def delete_note(user, rel, base_sha=None):
     md_path(Path("/tmp/vault-check"), rel)
 
     def operation(root):
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)
         if not path.exists():
             raise NoteError("Заметка не найдена.", status=404)
         _check_base(path, rel, base_sha)
         path.unlink()
-        return [rel], rel
+        return [real], rel
 
     result = vault_apply(user, operation, f"notes: delete {rel} via site")
     _reindex(user, removed=[rel])
@@ -471,47 +665,53 @@ def _relink(text, old_rel, new_rel, bare_names=True):
 
 
 def _rename_plan(root, rel, new_rel):
-    src, dst = md_path(root, rel), md_path(root, new_rel)
+    """(source and target as spelled on disk, their paths, {note: text with rewritten links})."""
+    asked, wanted = rel, new_rel
+    (rel, src), (new_rel, dst) = note_on_disk(root, rel), note_on_disk(root, new_rel)
+    if new_rel == rel:                  # only the case / normalisation of the note's own name changes
+        new_rel = str(PurePosixPath(rel).with_name(PurePosixPath(wanted).name))
+        dst = md_path(root, new_rel)
     if not src.exists():
         raise NoteError("Заметка не найдена.", status=404)
-    if dst.exists():
+    if dst.exists():                    # also a name that differs from an existing note only by case (disk_rel)
         raise NoteError("Заметка с таким именем уже есть.")
     updates = {}
     files = list(_walk_md(root))
     stem = PurePosixPath(rel).stem.casefold()
     unique = sum(1 for other, _ in files if PurePosixPath(other).stem.casefold() == stem) <= 1
     for other, full in files:
-        text = full.read_bytes().decode("utf-8")          # byte-exact: CRLF notes stay CRLF (VERIFY M4)
-        new_text = _relink(text, rel, new_rel, bare_names=unique)
+        text = new_text = full.read_bytes().decode("utf-8")          # byte-exact: CRLF notes stay CRLF (VERIFY M4)
+        for old in dict.fromkeys((rel, asked)):         # links may spell an NFD-stored name either way
+            new_text = _relink(new_text, old, new_rel, bare_names=unique)
         if new_text != text:
-            updates[other] = new_text
-    return src, dst, updates
+            updates[new_rel if other == rel else other] = new_text
+    return rel, src, new_rel, dst, updates
 
 
 def rename_note(user, rel, new_rel, preview=False, base_sha=None):
-    rel, new_rel = _norm(rel), _norm(new_rel)
+    """Rename / move with link update in one commit. (A caller with limited rights is checked by
+    ``vault_writer.CHANGE_GUARD`` on every note this really changes, relinked ones included.)"""
+    rel, new_rel = _norm(rel), unicodedata.normalize("NFC", _norm(new_rel))      # new names are always NFC (R4.5)
     for r in (rel, new_rel):
         md_path(Path("/tmp/vault-check"), r)
     if preview:
         def reader(root):
-            _, _, updates = _rename_plan(root, rel, new_rel)
-            return {"path": new_rel, "affected": sorted(new_rel if p == rel else p for p in updates)}
+            *_, target, _dst, updates = _rename_plan(root, rel, new_rel)
+            return {"path": target, "affected": sorted(updates)}
         return vault_read(user, reader)
 
     def operation(root):
-        src, dst, updates = _rename_plan(root, rel, new_rel)
+        source, src, target, dst, updates = _rename_plan(root, rel, new_rel)
         _check_base(src, rel, base_sha)
         dst.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dst)
-        changed = [rel, new_rel]
         for other, text in updates.items():
-            target = new_rel if other == rel else other
-            md_path(root, target).write_bytes(text.encode("utf-8"))
-            changed.append(target)
-        return sorted(set(changed)), {"path": new_rel, "updated": sorted(set(new_rel if p == rel else p for p in updates))}
+            md_path(root, other).write_bytes(text.encode("utf-8"))
+        return sorted({source, target, *updates}), {"path": target, "updated": sorted(updates), "source": source}
 
     result = vault_apply(user, operation, f"notes: rename {rel} → {new_rel} via site")
-    _reindex(user, changed=[new_rel, *[p for p in result["updated"] if p != new_rel]], removed=[rel])
+    _reindex(user, changed=[result["path"], *[p for p in result["updated"] if p != result["path"]]],
+             removed=[result.pop("source")])
     return result
 
 

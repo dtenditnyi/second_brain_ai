@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html
 import re
+import time
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
@@ -48,8 +49,9 @@ _INLINE_CODE = re.compile(r"(`+)(.+?)\1")
 
 
 class _Ctx:
-    def __init__(self, root, notes, depth, seen):
+    def __init__(self, root, notes, depth, seen, deadline=None):
         self.root, self.notes, self.depth, self.seen = root, notes, depth, seen
+        self.deadline = deadline            # Dataview budget of the whole page (shared by callouts and embeds)
         self.resolve = vault_index.resolver(notes)
         self.blocks = {}
 
@@ -130,7 +132,8 @@ def _embed(ctx, note, target, heading):
     if heading:
         part = _section(body, heading)
         body = part if part is not None else f"*Раздел «{heading}» не найден.*"
-    inner = _render_body(ctx.root, ctx.notes, body, ctx.depth + 1, ctx.seen | {note.path}, note.path)
+    inner = _render_body(ctx.root, ctx.notes, body, ctx.depth + 1, ctx.seen | {note.path}, note.path,
+                         deadline=ctx.deadline)
     return (f'<div class="note-embed" data-path="{_attr(note.path)}"><div class="note-embed-title">'
             f'<a href="#" class="wiki-link" data-note="{_attr(note.name)}" data-path="{_attr(note.path)}">{title}</a>'
             f'</div>{inner}</div>')
@@ -156,7 +159,7 @@ def _inline_text(ctx, text):
 # --------------------------------------------------------------------------- blocks
 
 def _dataview_block(ctx, source):
-    result = dataview.run_on_notes(ctx.notes, source)
+    result = dataview.run_on_notes(ctx.notes, source, ctx.deadline)
     kind = result["kind"]
     if kind in ("unsupported", "error"):
         note = "Откройте в Obsidian" if kind == "unsupported" else "Ошибка запроса"
@@ -203,7 +206,8 @@ def _callout(ctx, lines, first_line_no):
     fold = head.group(2)
     css = CALLOUT_ALIAS.get(kind, kind if kind in CALLOUT_ICONS else "note")
     title = head.group(3).strip() or kind.capitalize()
-    inner = _render_body(ctx.root, ctx.notes, "\n".join(lines[1:]), ctx.depth, ctx.seen, None, line_offset=None)
+    inner = _render_body(ctx.root, ctx.notes, "\n".join(lines[1:]), ctx.depth, ctx.seen, None, line_offset=None,
+                         deadline=ctx.deadline)
     title_html = _md_inline(ctx, title)
     icon = CALLOUT_ICONS.get(kind, "✏️")
     if fold:
@@ -254,8 +258,8 @@ def _restore(ctx, rendered):
     return rendered
 
 
-def _render_body(root, notes, body, depth, seen, rel, line_offset=0):
-    ctx = _Ctx(root, notes, depth, seen)
+def _render_body(root, notes, body, depth, seen, rel, line_offset=0, deadline=None):
+    ctx = _Ctx(root, notes, depth, seen, deadline)
     lines = body.split("\n")
     out, i = [], 0
     while i < len(lines):
@@ -349,5 +353,6 @@ def render_note(root, rel, text, notes=None):
     meta = fm_mod.parse(text) or {}
     body = _strip_frontmatter(text)
     offset = text[: len(text) - len(body)].count("\n") if body != text else 0
-    html_out = _properties(meta) + _render_body(root, notes, body, 0, {rel}, rel, line_offset=offset)
+    html_out = _properties(meta) + _render_body(root, notes, body, 0, {rel}, rel, line_offset=offset,
+                                                deadline=time.monotonic() + dataview.NOTE_TIME_LIMIT)
     return {"html": safe_urls(html_out), "meta": meta}

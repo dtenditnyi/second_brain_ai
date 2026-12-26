@@ -43,5 +43,8 @@ MIDDLEWARE = ['tests.serial_middleware.SerialRequestsMiddleware', *MIDDLEWARE]  
 
 # tests/vault_helpers.py uses local bare repositories as the "GitHub" remote.
 VAULT_GIT_PROTOCOLS = 'https:file'
+# In-memory cache: some tests use the cache without a database fixture. The production database cache
+# (settings.CACHES) is exercised by tests/test_v2_tails.py through the `db_cache` fixture.
+CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 # The registration tests exercise the open form; test_security_hardening covers the closed default.
 REGISTRATION_OPEN = True

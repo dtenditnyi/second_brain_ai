@@ -272,9 +272,10 @@ class ApiCallLog(models.Model):
 
 
 class McpCallLog(models.Model):
-    """One MCP tool call from Claude (who, tool, note, result) — shown on /claude-log/. No note contents."""
+    """One MCP tool call from Claude (who, tool, note, result) — shown on /claude-log/. No note contents.
+    Rows without a user: requests refused for a missing / wrong token (tool "unauthorized", note = IP + method)."""
     token = models.ForeignKey(ApiToken, on_delete=models.SET_NULL, null=True, related_name='mcp_calls')
-    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='mcp_calls')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True, related_name='mcp_calls')
     tool = models.CharField(max_length=40)
     note = models.CharField(max_length=300, blank=True, default='')
     ok = models.BooleanField(default=True)

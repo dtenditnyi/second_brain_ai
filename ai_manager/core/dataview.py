@@ -23,7 +23,8 @@ import time
 
 from . import vault_index
 
-TIME_LIMIT = 2.0
+TIME_LIMIT = 2.0            # one block
+NOTE_TIME_LIMIT = 6.0       # all blocks of one rendered note together (with its callouts and embeds)
 MAX_ROWS = 500
 _TOKEN = re.compile(r'\s*(?:(?P<str>"(?:[^"\\]|\\.)*")|(?P<num>-?\d+(?:\.\d+)?)|(?P<tag>#[\w/-]+)'
                     r'|(?P<op>!=|<=|>=|=|<|>|!|\(|\)|,)|(?P<id>[A-Za-zА-Яа-яЁё_][\w.-]*))', re.U)
@@ -417,14 +418,24 @@ def execute(notes, query, deadline=None):
     return {"kind": "list", "columns": [], "rows": rows}
 
 
-def run_on_notes(notes, query):
+def run_on_notes(notes, query, note_deadline=None):
+    """``note_deadline`` (``time.monotonic()`` value): the budget shared by all blocks of the page
+    being rendered (NOTE_TIME_LIMIT); a block that starts after it is not run."""
     try:
-        return execute(notes, query)
+        if note_deadline is None:
+            return execute(notes, query)
+        if time.monotonic() >= note_deadline:
+            raise Timeout()
+        return execute(notes, query, min(time.monotonic() + TIME_LIMIT, note_deadline))
     except Unsupported as error:
         return {"kind": "unsupported", "message": str(error), "source": query, "rows": []}
     except QueryError as error:
         return {"kind": "error", "message": str(error), "source": query, "rows": []}
     except Timeout:
+        if note_deadline is not None and time.monotonic() >= note_deadline:
+            return {"kind": "error", "source": query, "rows": [], "message": (
+                f"Лимит времени Dataview на заметку ({NOTE_TIME_LIMIT:g} с) исчерпан — этот блок не выполнен. "
+                "Откройте заметку в Obsidian или разнесите запросы по разным заметкам.")}
         return {"kind": "error", "message": "Запрос выполнялся слишком долго.", "source": query, "rows": []}
     except RecursionError:
         return {"kind": "unsupported", "message": "Слишком сложный запрос.", "source": query, "rows": []}

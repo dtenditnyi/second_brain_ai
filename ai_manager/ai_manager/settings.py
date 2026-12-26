@@ -335,6 +335,8 @@ ALLOWED_TAGS = [t.strip() for t in (os.getenv('ALLOWED_TAGS') or
                 'driving,cooking,sport,health,finance,planning,games,books,personal,obsidian,fun').split(',') if t.strip()]
 # REST API: requests per minute per token.
 API_RATE_LIMIT_PER_MINUTE = _env_int('API_RATE_LIMIT_PER_MINUTE', 60)
+# REST API call journal (ApiCallLog): rows older than this are deleted on the next call; 0 = keep everything.
+API_LOG_KEEP_DAYS = _env_int('API_LOG_KEEP_DAYS', 90)
 # --- Night security review (docs/security/REVIEW.md) ------------------------------------
 # S-1: protocols git may use for vault remotes (GIT_ALLOW_PROTOCOL). Tests add "file" for local bare repos.
 VAULT_GIT_PROTOCOLS = os.getenv('VAULT_GIT_PROTOCOLS') or 'https'
@@ -344,6 +346,12 @@ REGISTRATION_OPEN = os.getenv('REGISTRATION_OPEN', 'False') == 'True'
 LOGIN_FAILS_PER_IP = _env_int('LOGIN_FAILS_PER_IP', 10)
 LOGIN_FAILS_PER_USER = _env_int('LOGIN_FAILS_PER_USER', 30)
 LOGIN_FAIL_WINDOW = _env_int('LOGIN_FAIL_WINDOW', 900)
+# The counters above, the 2FA counter and capture client ids live in the database, so that every gunicorn
+# worker sees the same numbers (a per-process cache doubled the limits). The table is created by
+# migration core.0015. MAX_ENTRIES: above it the backend drops a third of the keys in key order — the
+# default 300 could be reached with junk logins and would wipe live counters.
+CACHES = {'default': {'BACKEND': 'django.core.cache.backends.db.DatabaseCache', 'LOCATION': 'sb_cache',
+                      'OPTIONS': {'MAX_ENTRIES': 100000}}}
 
 # S-4: Content-Security-Policy (Django's built-in middleware). Scripts only from our origin or with the
 # per-request nonce; images only from our origin, so a prompt-injected ![](https://evil/?q=…) in an AI

@@ -4,6 +4,7 @@ attachments, weekly notes, quick capture and the new pages (tags / graph / weekl
 Every endpoint is login-only and works on the signed-in user's own clone (paths are always
 resolved inside it via ``safe_path``); writes go through ``vault_writer.vault_apply``.
 """
+import contextlib
 import datetime as _dt
 import mimetypes
 import os
@@ -193,7 +194,10 @@ def capture(request):
         return JsonResponse({"status": "ok", "duplicate": True, **cache.get(key)})
 
     def run():
-        rel, commit = api_v1.capture_text(request.user, data.get("text"), data.get("target") or "inbox")
+        text, target = data.get("text"), data.get("target") or "inbox"
+        # client_id marks the commit: a resend after a lost answer finds it instead of writing again (R5.5)
+        with api_v1.request_tag("site", request.user.pk, client_id, text, target) if client_id else contextlib.nullcontext():
+            rel, commit = api_v1.capture_text(request.user, text, target)
         result = {"path": rel, "commit": commit}
         if key:
             cache.set(key, result, 86400)

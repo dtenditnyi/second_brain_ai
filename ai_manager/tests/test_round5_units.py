@@ -250,10 +250,15 @@ def test_rag_loader_and_get_note_skip_symlinks(tmp_path, vclient, settings):
         os.symlink(outside / "secret.md", vault / "leak.md")
     except (OSError, NotImplementedError):
         pytest.skip("symlinks not permitted on this machine")
+    # connector-v2 Б8: the index is filled from _vault_state (what to embed) through _apply_changes (the files read)
+    assert list(rag_engine._vault_state(vault)) == ["own.md"]
+    read = []
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(rag_engine, "SimpleDirectoryReader",
-                   lambda input_files: type("R", (), {"load_data": lambda self: list(input_files)})())
-        assert [os.path.basename(f) for f in rag_engine._vault_documents(vault)] == ["own.md"]
+                   lambda input_files: type("R", (), {"load_data": lambda self: read.extend(input_files) or []})())
+        empty = type("C", (), {"count": lambda self: 0})()
+        rag_engine._apply_changes({"notes_dir": str(vault)}, empty, ["own.md", "leak.md"], [])   # even if asked to
+    assert [os.path.basename(f) for f in read] == ["own.md"]
     user = vclient.session.get("_auth_user_id")
     from django.contrib.auth.models import User
     root = get_user_paths(User.objects.get(pk=user))["notes_dir"]

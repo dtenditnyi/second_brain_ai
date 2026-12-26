@@ -12,6 +12,7 @@ Session cookies are ignored: the API is token-only and CSRF-exempt.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import functools
 import hashlib
@@ -129,6 +130,9 @@ def _log_call(token, request, status, started):
     try:
         ApiCallLog.objects.create(token=token, method=request.method[:10], path=request.path[:200], status=status,
                                   duration_ms=int((time.monotonic() - started) * 1000))
+        keep = int(getattr(settings, "API_LOG_KEEP_DAYS", 90) or 0)      # like the MCP journal (mcp_server._log)
+        if keep > 0:
+            ApiCallLog.objects.filter(created_at__lt=timezone.now() - _dt.timedelta(days=keep)).delete()
         token.touch()
     except Exception as error:  # the answer matters more than the journal
         logger.warning("API call log failed: %s.", type(error).__name__)
@@ -168,7 +172,8 @@ def _is_final(response):
     return True
 
 
-# Hash of (token, Idempotency-Key) of the request being run: written as a commit trailer, so a retry
+# Tag of the request being run (see request_tag: token + Idempotency-Key + fingerprint, or the site's
+# capture client id): written as a commit trailer, so a retry
 # after a push that reached GitHub but timed out finds its own commit instead of writing again (R4.5).
 _IDEM_TAG = contextvars.ContextVar("sb_idem_tag", default=None)
 
@@ -190,6 +195,31 @@ def _landed_file(root, prefix):
     except (OSError, subprocess.SubprocessError):
         return None
     return next((p for p in out.split("\0") if p.startswith(prefix)), None)
+
+
+def _landed_commit(root):
+    """Hash of the commit an earlier try of this very request already pushed (None: there is none).
+    Append and capture check it first, so a retry after a lost answer does not write the text twice (R5.5)."""
+    tag = _IDEM_TAG.get()
+    if not tag:
+        return None
+    try:
+        out = subprocess.run(["git", "-C", str(root), "log", "-n", "1", f"--since={IDEMPOTENCY_KEEP_DAYS}.days",
+                              "--fixed-strings", f"--grep=SB-Request: {tag}", "--format=%H"],
+                             capture_output=True, timeout=20, check=True).stdout.decode("ascii", "replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out or None
+
+
+@contextlib.contextmanager
+def request_tag(*parts):
+    """Mark the commits of one logical request: ``parts`` identify it (who, its key, what it asks)."""
+    ctx = _IDEM_TAG.set(hashlib.sha256(":".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:24])
+    try:
+        yield
+    finally:
+        _IDEM_TAG.reset(ctx)
 
 
 def _idempotent(request, token, data, run):
@@ -219,14 +249,14 @@ def _idempotent(request, token, data, run):
             raise ApiError(409, "in_progress", "Запрос с этим Idempotency-Key ещё выполняется.",
                            retryable=True, retry_after=5)
         IdempotencyRecord.objects.filter(pk=record.pk).update(created_at=now)      # abandoned → take over
-    ctx = _IDEM_TAG.set(hashlib.sha256(f"{token.pk}:{key}".encode("utf-8")).hexdigest()[:24])
     try:
-        response = run()
+        # The fingerprint is part of the tag: the same key with another body (allowed again once a 5xx
+        # dropped the record) must not be mistaken for the request whose commit already landed.
+        with request_tag(token.pk, key, fingerprint):
+            response = run()
     except BaseException:
         IdempotencyRecord.objects.filter(pk=record.pk).delete()
         raise
-    finally:
-        _IDEM_TAG.reset(ctx)
     if _is_final(response):
         IdempotencyRecord.objects.filter(pk=record.pk).update(
             in_progress=False, status=response.status_code, body=response.content.decode("utf-8"))
@@ -343,7 +373,7 @@ def _root(user):
 
 
 def _read_file(root, rel):
-    full = notes_service.md_path(root, rel)
+    full = notes_service.note_on_disk(root, rel)[1]          # a note stored under an NFD name is found too (R4.5)
     return full.read_bytes().decode("utf-8") if full.is_file() else None
 
 
@@ -520,12 +550,12 @@ def _create_from_markdown(token, data):
         if landed and notes_service._read(notes_service.md_path(root, landed)) == content:
             return [], landed                  # the first try was pushed after all (timeout) — same note
         rel, i = f"{base}.md", 2
-        while notes_service.md_path(root, rel).exists():
+        while notes_service.note_on_disk(root, rel)[1].exists():
             rel, i = f"{base} ({i}).md", i + 1
-        full = notes_service.md_path(root, rel)
+        real, full = notes_service.note_on_disk(root, rel)
         full.parent.mkdir(parents=True, exist_ok=True)
         full.write_bytes(content.encode("utf-8"))
-        return [rel], rel
+        return [real], rel
 
     rel, commit = _apply(token.user, operation, _idem_trailer(f"api: create {base}.md"))
     notes_service._reindex(token.user, changed=[rel])
@@ -590,7 +620,8 @@ def notes_append(request, token, data):
     text = data.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 10000:
         raise ApiError(422, "validation_error", "text: от 1 до 10 000 символов.")
-    notes_service.append_to_note(token.user, rel, text, message=f"api: append to {rel}")
+    notes_service.append_to_note(token.user, rel, text, message=_idem_trailer(f"api: append to {rel}"),
+                                 already=_landed_commit)
     return ok({"path": rel, "pushed": True})
 
 
@@ -628,8 +659,9 @@ def _patch_frontmatter(token, rel, data):
         check_content(new)
         if new == current:
             return [], (current, False)
-        notes_service.md_path(root, rel).write_bytes(new.encode("utf-8"))
-        return [rel], (new, True)
+        real, full = notes_service.note_on_disk(root, rel)
+        full.write_bytes(new.encode("utf-8"))
+        return [real], (new, True)
 
     (text, changed), commit = _apply(token.user, operation, f"api: frontmatter {rel}")
     if changed:
@@ -652,8 +684,9 @@ def _put_note(token, rel, data):
         _check_sha(current, if_sha)
         if current == content:
             return [], False
-        notes_service.md_path(root, rel).write_bytes(content.encode("utf-8"))
-        return [rel], True
+        real, full = notes_service.note_on_disk(root, rel)
+        full.write_bytes(content.encode("utf-8"))
+        return [real], True
 
     changed, commit = _apply(token.user, operation, f"api: edit {rel}")
     if changed:
@@ -670,8 +703,9 @@ def _delete_note(token, rel, if_sha):
         if current is None:
             raise ApiError(404, "not_found", f"Заметки «{rel}» нет.")
         _check_sha(current, if_sha)
-        notes_service.md_path(root, rel).unlink()
-        return [rel], rel
+        real, full = notes_service.note_on_disk(root, rel)
+        full.unlink()
+        return [real], rel
 
     _apply(token.user, operation, f"api: delete {rel}")
     notes_service._reindex(token.user, removed=[rel])
@@ -683,6 +717,8 @@ def folders(request, token, data):
     need(token, "read")
     folder = clean_folder(request.GET.get("path", ""))
     root = _root(token.user)
+    if folder:                              # as spelled on disk (a folder stored under an NFD name, R4.5)
+        folder = notes_service.disk_rel(root, folder)
     base = notes_service.md_path(root, f"{folder}/x.md" if folder else "x.md").parent
     if not base.is_dir():
         raise ApiError(404, "not_found", "Папка не найдена.")
@@ -699,19 +735,6 @@ def _entry(text, stamp):
     lines = text.strip().splitlines()
     first = f"- {stamp} {lines[0]}".rstrip() if stamp else f"- {lines[0]}"
     return "\n".join([first, *("  " + line if line.strip() else "" for line in lines[1:])]) + "\n"
-
-
-def _insert_before_moc(text, entry):
-    """Append, keeping a trailing «🔗 [[MOC]]» line last."""
-    body = text if text.endswith("\n") or not text else text + "\n"
-    lines = body.splitlines(keepends=True)
-    tail = len(lines)
-    while tail and not lines[tail - 1].strip():
-        tail -= 1
-    if tail and lines[tail - 1].lstrip().startswith("🔗"):
-        head = "".join(lines[: tail - 1]).rstrip("\n")
-        return (head + "\n" if head else "") + entry + "\n" + "".join(lines[tail - 1:])
-    return body + entry
 
 
 def _new_inbox(today):
@@ -745,19 +768,23 @@ def capture_text(user, text, target="inbox", token=None):
     entry = _entry(text, stamp)
 
     def operation(root):
+        landed = _landed_commit(root)
+        if landed:                              # the first try was pushed after all (lost answer): same capture
+            return [], landed
         current = _read_file(root, rel)
         if current is None:
             if target != "inbox":
                 raise ApiError(404, "not_found", "Недельная заметка исчезла, повторите.")
             current = _new_inbox(now.date())
-        full = notes_service.md_path(root, rel)
+        real, full = notes_service.note_on_disk(root, rel)
         full.parent.mkdir(parents=True, exist_ok=True)
-        full.write_bytes(_insert_before_moc(current, entry).encode("utf-8"))
-        return [rel], rel
+        full.write_bytes(notes_service.insert_before_moc(current, entry).encode("utf-8"))
+        return [real], None
 
-    _, commit = _apply(user, operation, f"api: capture to {rel}" if token is not None else f"site: capture to {rel}")
+    landed, commit = _apply(user, operation, _idem_trailer(f"api: capture to {rel}" if token is not None
+                                                           else f"site: capture to {rel}"))
     notes_service._reindex(user, changed=[rel])
-    return rel, commit
+    return rel, commit or _short(landed)
 
 
 @endpoint(("POST",))

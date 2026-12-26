@@ -41,9 +41,27 @@ def test_logged_in_user_is_redirected_from_login_and_register(auth_client):
 
 
 def test_logout_ends_session(auth_client):
-    r = auth_client.get("/logout/")
+    r = auth_client.post("/logout/")
     assert r.status_code == 302 and r.url == "/login/"
     assert auth_client.get("/").status_code == 302
+
+
+def test_logout_needs_post_with_csrf(user):
+    """Security review: a link or an image on another site must not be able to sign the owner out."""
+    from django.test import Client
+    browser = Client(enforce_csrf_checks=True)
+    browser.force_login(user)
+    assert browser.get("/logout/").status_code == 405
+    assert browser.post("/logout/").status_code == 403           # no CSRF token
+    assert browser.get("/").status_code == 200                   # still signed in
+
+
+@pytest.mark.parametrize("url", ["/", "/system-matrix/"])
+def test_logout_control_is_a_post_form(admin_client_, url):
+    html = admin_client_.get(url).content.decode()
+    assert 'href="/logout/"' not in html
+    form = html[html.index('action="/logout/"') - 200:][:600]
+    assert 'method="post"' in form and "csrfmiddlewaretoken" in form and "<button" in form
 
 
 def test_register_page_renders_all_fields(client):
