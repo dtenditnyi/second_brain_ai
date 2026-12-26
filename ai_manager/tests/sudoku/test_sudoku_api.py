@@ -8,10 +8,11 @@ from django.urls import URLPattern, URLResolver
 from sudoku import pool, services
 from sudoku.game import replay
 from sudoku.models import SudokuEvent, SudokuGame, SudokuPuzzle
-from tests.sudoku.conftest import (EMPTY, REF_GIVENS, REF_SOLUTION, ev, make_puzzle, post, relabel, solving_events,
-                                   stored, wrong_digit)
+from tests.sudoku.conftest import (COMFORTS, EMPTY, FLAGS, REF_GIVENS, REF_SOLUTION, ev, make_puzzle, post, relabel,
+                                   solving_events, stored, wrong_digit)
 
 pytestmark = pytest.mark.django_db
+DEFAULT_FLAGS = {**dict.fromkeys(FLAGS, False), **dict.fromkeys(COMFORTS, True)}
 A, B, C = EMPTY[0], EMPTY[1], EMPTY[2]
 
 
@@ -332,7 +333,7 @@ def test_new_game_loads_pool_file_when_db_empty(auth):
     assert response["Location"] == f"/sudoku/game/{game.pk}/" and game.puzzle.level == "master"
     assert SudokuPuzzle.objects.count() == 200
     assert game.state == {"v": game.puzzle.givens, "n": [0] * 81, "u": [], "r": []}
-    assert game.settings == dict.fromkeys(game.settings, False) and len(game.settings) == 6      # snapshot: all off
+    assert game.settings == DEFAULT_FLAGS                       # snapshot: hints off, conveniences on
 
 
 def test_same_puzzle_not_given_twice(auth, player, django_user_model):
@@ -366,6 +367,6 @@ def test_get_state_for_loading(auth, game):
     data = response.json()
     assert data["givens"] == REF_GIVENS and data["state"] == refresh(game).state and data["last_seq"] == 2
     assert data["game_status"] == "active" and data["level"] == "expert" and data["active_ms"] == 2000
-    assert data["hints"] == dict.fromkeys(data["hints"], False) and len(data["hints"]) == 6
+    assert data["hints"] == DEFAULT_FLAGS
     assert "no-store" in response["Cache-Control"]
     assert "no-store" in auth.get(f"/sudoku/game/{game.pk}/")["Cache-Control"]

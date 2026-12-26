@@ -31,7 +31,8 @@ def pool_solved():
 # ---- Stage 2: games over the HTTP API -------------------------------------------------------------
 from tests.conftest import PASSWORD  # noqa: E402
 
-FLAGS = ("highlight_errors", "check_board", "reveal_cell", "next_step", "auto_notes", "auto_remove_notes")
+FLAGS = ("highlight_errors", "check_board", "reveal_cell", "next_step", "auto_notes")      # hints: need the main switch
+COMFORTS = ("auto_remove_notes", "auto_complete")             # conveniences: on by default, no main switch
 EMPTY = [i for i, ch in enumerate(REF_GIVENS) if ch == "0"]
 
 
@@ -68,11 +69,14 @@ def game(player, ref_puzzle):
     return services.start_game(player, "expert")
 
 
-def enable(user, *flags, master=True):
-    """Turn hint kinds on in the user's sudoku settings (`master` = the main switch)."""
+def enable(user, *flags, master=True, **comforts):
+    """Turn hint kinds on in the user's sudoku settings (`master` = the main switch).
+
+    The conveniences keep their value (on by default) unless named: `enable(user, auto_complete=False)`.
+    """
     from sudoku.models import SudokuSettings
     SudokuSettings.objects.update_or_create(
-        user=user, defaults={"hints_enabled": master, **{flag: flag in flags for flag in FLAGS}})
+        user=user, defaults={"hints_enabled": master, **{flag: flag in flags for flag in FLAGS}, **comforts})
 
 
 def ev(seq, type, cell=None, digit=None, t_ms=None, **payload):

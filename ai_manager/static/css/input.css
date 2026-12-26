@@ -1040,6 +1040,7 @@ body.scroll-locked .scroll-container {
     color: var(--accent-contrast);
     box-shadow: var(--glow-active);
 }
+.sdk-autofill { width: 100%; min-height: 2.75rem; }          /* shown only when every empty cell has one digit left */
 .sdk-pad {
     display: grid;
     grid-template-columns: repeat(9, minmax(0, 1fr));

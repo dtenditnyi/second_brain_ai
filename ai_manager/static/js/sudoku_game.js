@@ -114,6 +114,7 @@
     const clockKey = storeKey + ':t';             // play time when the page was left: a reload loses no thinking time
     const board = $('sdk-board'), pad = $('sdk-pad'), msgBox = $('sdk-msg'), msgText = $('sdk-msg-text');
     const cells = [...board.querySelectorAll('.sdk-cell')];
+    const fillButton = $('sdk-autofill');           // rendered only when «Автозавершение» is on
     const menus = [['sdk-menu-btn', 'sdk-menu'], ['sdk-hints-btn', 'sdk-hints-menu']].filter(([button]) => $(button));
 
     let givens = null, state = null, flags = {}, status = 'active';
@@ -303,6 +304,27 @@
             act('place', selected, digit, flags.auto_remove_notes ? { auto: true } : {});
             checkFull();
         }
+    }
+
+    // «Заполнить остальное»: [cell, digit] for every empty cell when each has exactly one digit left by its row,
+    // column and box; otherwise nothing. Counted from the digits on the board only: a wrong digit is not noticed
+    // here, and the full grid gets the usual answer of the server.
+    function lastDigits() {
+        const out = [];
+        for (let i = 0; i < 81; i++) {
+            if (state.v[i] !== '0') continue;
+            let free = 511;
+            for (const p of PEERS[i]) if (state.v[p] !== '0') free &= ~(1 << (state.v[p] - 1));
+            if (!free || free & (free - 1)) return [];
+            out.push([i, Math.log2(free) + 1]);
+        }
+        return out;
+    }
+
+    function autofill() {
+        if (!playing() || !flags.auto_complete) return;
+        for (const [cell, digit] of lastDigits()) act('place', cell, digit, { autofill: true });
+        checkFull();
     }
 
     function erase() {
@@ -522,6 +544,7 @@
         $('sdk-notes').setAttribute('aria-pressed', String(notesMode));
         $('sdk-notes-state').textContent = notesMode ? 'ВКЛ' : 'ВЫКЛ';
         pad.classList.toggle('is-notes', notesMode);
+        if (fillButton) fillButton.classList.toggle('hidden', !(playing() && flags.auto_complete && lastDigits().length));
         $('sdk-timer').textContent = clock(elapsed());
     }
 
@@ -568,6 +591,7 @@
     $('sdk-pause').addEventListener('click', pause);
     $('sdk-resume').addEventListener('click', resume);
     $('sdk-give-up').addEventListener('click', giveUp);
+    if (fillButton) fillButton.addEventListener('click', autofill);
     document.querySelectorAll('#sdk-hints-menu [data-hint]').forEach(item => item.addEventListener('click', () => hint(item.dataset.hint)));
 
     document.addEventListener('keydown', event => {

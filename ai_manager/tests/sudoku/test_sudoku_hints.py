@@ -7,12 +7,13 @@ import pytest
 from sudoku import services
 from sudoku.engine.grid import PEERS
 from sudoku.models import SudokuSettings
-from tests.sudoku.conftest import (EMPTY, FLAGS, REF_GIVENS, REF_SOLUTION, cell, enable, ev, post, solving_events,
-                                   stored, wrong_digit)
+from tests.sudoku.conftest import (COMFORTS, EMPTY, FLAGS, REF_GIVENS, REF_SOLUTION, cell, enable, ev, post,
+                                   solving_events, stored, wrong_digit)
 
 pytestmark = pytest.mark.django_db
 A, B = EMPTY[0], EMPTY[1]
 MENU = ("check_board", "reveal_cell", "next_step", "auto_notes")
+MARKS = {"auto_remove_notes": "auto", "auto_complete": "autofill"}      # the mark of a convenience on a `place`
 
 
 def hint(seq, kind, cell=None, **payload):
@@ -37,14 +38,18 @@ def test_settings_block_on_settings_page(auth):
     for label in ("Подсветка ошибок", "Проверить поле", "Открыть клетку", "Следующий шаг", "Автозаметки",
                   "Автоудаление заметок"):
         assert label in html
-    assert "checked" not in html                               # everything is off by default
+    hints, comforts = html.split('id="sudoku-comforts"')
+    assert "checked" not in hints                              # every hint is off by default
+    assert "Удобства" in comforts and "Удобства" not in hints and "Автозавершение" in comforts
+    assert "Автоудаление заметок" in comforts and "Автоудаление заметок" not in hints      # a convenience, not a hint
+    assert re.findall(r'<input[^>]*name="(\w+)"[^>]*checked', comforts) == list(COMFORTS)   # both on by default
     assert "sudoku_settings.js" in auth.get("/settings/").content.decode()
 
 
-def test_settings_block_has_only_hint_options(auth):
+def test_settings_block_has_only_hints_and_comforts(auth):
     html = block(auth)
-    assert re.findall(r'<input[^>]*name="([^"]+)"', html) == ["hints_enabled", *FLAGS]
-    assert len(re.findall(r"<input", html)) == 7 and "<select" not in html and "<textarea" not in html
+    assert re.findall(r'<input[^>]*name="([^"]+)"', html) == ["hints_enabled", *FLAGS, *COMFORTS]
+    assert len(re.findall(r"<input", html)) == 8 and "<select" not in html and "<textarea" not in html
     for word in ("Лёгкий", "Эксперт", "Мастер", "ложность", "level"):
         assert word not in html                                # the level is chosen on the sudoku page
 
@@ -55,9 +60,13 @@ def test_settings_save_roundtrip(auth, player):
     assert response.status_code == 200
     row = SudokuSettings.objects.get(user=player)
     assert row.hints_enabled and row.reveal_cell and not row.check_board and not row.highlight_errors
-    assert response.json()["settings"] == {"hints_enabled": True, **dict.fromkeys(FLAGS, False), "reveal_cell": True}
+    assert response.json()["settings"] == {"hints_enabled": True, **dict.fromkeys(FLAGS, False), "reveal_cell": True,
+                                           **dict.fromkeys(COMFORTS, True)}
     html = block(auth)
-    assert len(re.findall(r"<input[^>]*checked", html)) == 2
+    assert len(re.findall(r"<input[^>]*checked", html)) == 4   # the two hints and the two conveniences
+    off = auth.post(url, data=json.dumps({"auto_complete": False}), content_type="application/json").json()["settings"]
+    assert off["auto_complete"] is False and off["auto_remove_notes"] is True
+    assert services.hint_flags(player)["auto_complete"] is False
     auth.post(url, data=json.dumps({"hints_enabled": False}), content_type="application/json")
     assert not SudokuSettings.objects.get(user=player).hints_enabled
     assert SudokuSettings.objects.get(user=player).reveal_cell             # the kind keeps its flag
@@ -92,8 +101,6 @@ def test_hint_disabled_is_refused(auth, game, player, kind):
         refused(auth, game, hint(1, kind, A if kind == "reveal_cell" else None))
         if kind == "next_step":
             refused(auth, game, hint(1, kind, stage=2))
-    elif kind == "auto_remove_notes":
-        refused(auth, game, ev(1, "place", A, 5, auto=True))
     else:                                                                  # highlight: the move is taken, nothing is told
         response = post(auth, game, ev(1, "place", A, wrong_digit(A)))
         assert response.status_code == 200 and response.json()["results"] == {}
@@ -105,9 +112,8 @@ def test_hint_disabled_is_refused(auth, game, player, kind):
 
 def test_master_switch_off_overrides_kinds(auth, game, player):
     enable(player, *FLAGS, master=False)
-    assert services.hint_flags(player) == dict.fromkeys(FLAGS, False)
-    for seq_event in (hint(1, "check_board"), hint(1, "reveal_cell", A), hint(1, "next_step"), hint(1, "auto_notes"),
-                      ev(1, "place", A, 5, auto=True)):
+    assert services.hint_flags(player) == {**dict.fromkeys(FLAGS, False), **dict.fromkeys(COMFORTS, True)}
+    for seq_event in (hint(1, "check_board"), hint(1, "reveal_cell", A), hint(1, "next_step"), hint(1, "auto_notes")):
         refused(auth, game, seq_event)
     response = post(auth, game, ev(1, "place", A, wrong_digit(A)))
     assert response.json()["results"] == {} and "checked" not in stored(game)[0].payload
@@ -120,7 +126,8 @@ def test_hint_controls_absent_when_disabled(auth, game):
     for marker in ("sdk-hints-btn", "sdk-hints-menu", "data-hint", "Подсказки", "Открыть клетку", "Проверить поле",
                    "Следующий шаг", "Автозаметки", "sdk-modes"):
         assert marker not in page
-    assert auth.get(f"/sudoku/api/games/{game.pk}/").json()["hints"] == dict.fromkeys(FLAGS, False)
+    assert auth.get(f"/sudoku/api/games/{game.pk}/").json()["hints"] == {**dict.fromkeys(FLAGS, False),
+                                                                         **dict.fromkeys(COMFORTS, True)}
 
 
 def test_hint_menu_lists_only_enabled_kinds(auth, game, player):
@@ -130,9 +137,10 @@ def test_hint_menu_lists_only_enabled_kinds(auth, game, player):
     assert page.count('id="sdk-hints-btn"') == 1 and "подсветка ошибок" in page
     actions = page.split('id="sdk-actions"', 1)[1].split('id="sdk-pad"', 1)[0]
     assert "data-hint" not in actions and "sdk-hints" not in actions       # never next to «Заметки / Стереть / Отменить»
-    enable(player, "highlight_errors", "auto_remove_notes")                # passive kinds only: no button at all
+    enable(player, "highlight_errors")                                     # a passive kind only: no button at all
     page = auth.get(f"/sudoku/game/{game.pk}/").content.decode()
-    assert "sdk-hints-btn" not in page and "sdk-modes" in page and "автоудаление заметок" in page
+    assert "sdk-hints-btn" not in page and "sdk-modes" in page and "подсветка ошибок" in page
+    assert "автоудаление заметок" not in page                              # a convenience is not announced as a hint mode
 
 
 # ---- enabled → works, is logged, marks the game ---------------------------------------------------------------
@@ -141,8 +149,8 @@ def use(auth, game, kind, seq=1):
     """Use one kind of hint; returns (response json, stored event)."""
     if kind == "highlight_errors":
         response = post(auth, game, ev(seq, "place", A, wrong_digit(A)))
-    elif kind == "auto_remove_notes":
-        response = post(auth, game, ev(seq, "place", A, int(REF_SOLUTION[A]), auto=True))
+    elif kind in COMFORTS:
+        response = post(auth, game, ev(seq, "place", A, int(REF_SOLUTION[A]), **{MARKS[kind]: True}))
     else:
         response = post(auth, game, hint(seq, kind, A if kind == "reveal_cell" else None))
     assert response.status_code == 200, response.content
@@ -154,8 +162,6 @@ def test_hint_enabled_works_and_is_logged(auth, game, player, kind):
     enable(player, kind)                                                   # only this one
     if kind == "check_board":
         post(auth, game, ev(1, "place", B, wrong_digit(B)), ev(2, "place", EMPTY[2], int(REF_SOLUTION[EMPTY[2]])))
-    if kind == "auto_remove_notes":
-        post(auth, game, ev(1, "note_add", B, int(REF_SOLUTION[A])), ev(2, "note_add", B, 9))
     seq = refresh(game).last_seq + 1
     data, row = use(auth, game, kind, seq)
     result = data["results"].get(str(seq))
@@ -172,19 +178,69 @@ def test_hint_enabled_works_and_is_logged(auth, game, player, kind):
         assert state["v"][A] == REF_SOLUTION[A] and row.cell == A
     elif kind == "next_step":
         assert set(result) == {"stage", "technique", "technique_name", "area"} and row.payload["kind"] == kind
-    elif kind == "auto_notes":
+    else:
         assert result == {"notes": state["n"]} and row.payload["notes"] == state["n"]
         assert state["n"][cell("с3к7")] == 0b100010110                     # с3к7 can be 2, 3, 5 or 9 at the start
         assert all(not state["n"][i] for i in range(81) if REF_GIVENS[i] != "0")
-    else:
-        assert result is None and row.payload == {"auto": True}
-        assert state["n"][B] == 1 << 8                                     # the placed digit left the note, 9 stayed
-    if kind != "auto_remove_notes":
-        assert row.type == ("place" if kind == "highlight_errors" else "hint")
-        assert services.hints_used(game) == {kind: 2 if kind == "highlight_errors" else 1}
+    assert row.type == ("place" if kind == "highlight_errors" else "hint")
+    assert services.hints_used(game) == {kind: 2 if kind == "highlight_errors" else 1}
 
 
-@pytest.mark.parametrize("kind", FLAGS[:5])
+# ---- conveniences («Удобства»): on by default, independent of the hints switch, never «с подсказками» ----------
+
+def test_auto_remove_notes_works_by_default_without_hints(auth, game, player):
+    """No settings row, hints off: a placed digit leaves the notes of its row, column and box; undo brings them back."""
+    assert not SudokuSettings.objects.filter(user=player).exists()
+    assert services.hint_flags(player) == {**dict.fromkeys(FLAGS, False), **dict.fromkeys(COMFORTS, True)}
+    digit = int(REF_SOLUTION[A])
+    far = next(i for i in EMPTY if i not in PEERS[A] and i != A)
+    post(auth, game, ev(1, "note_add", B, digit), ev(2, "note_add", B, 9), ev(3, "note_add", far, digit))
+    response = post(auth, game, ev(4, "place", A, digit, auto=True))
+    assert response.status_code == 200 and response.json()["results"] == {} and response.json()["assisted"] is False
+    state = refresh(game).state
+    assert stored(game)[-1].payload == {"auto": True}
+    assert state["n"][B] == 1 << 8 and state["n"][far] == 1 << digit - 1   # gone from the row; a far cell keeps it
+    assert post(auth, game, ev(5, "undo")).status_code == 200
+    state = refresh(game).state
+    assert state["v"][A] == "0" and state["n"][B] == 1 << 8 | 1 << digit - 1      # the removed note is back
+    assert refresh(game).assisted is False and services.hints_used(game) == {}
+    assert refresh(game).settings["auto_remove_notes"] is True             # the flags of the start are kept for history
+
+
+@pytest.mark.parametrize("kind", COMFORTS)
+def test_comfort_disabled_is_refused_even_with_all_hints_on(auth, game, player, kind):
+    enable(player, *FLAGS, **{kind: False})
+    assert services.hint_flags(player)[kind] is False
+    refused(auth, game, ev(1, "place", A, 5, **{MARKS[kind]: True}))
+    page = auth.get(f"/sudoku/game/{game.pk}/").content.decode()
+    assert ("sdk-autofill" in page) == (kind != "auto_complete")           # no button for a disabled convenience
+
+
+@pytest.mark.parametrize("kind", COMFORTS)
+def test_comforts_do_not_mark_assisted(auth, game, player, kind):
+    data, row = use(auth, game, kind)
+    assert data["assisted"] is False and refresh(game).assisted is False and row.payload == {MARKS[kind]: True}
+    assert row.type == "place" and data["results"] == {} and services.hints_used(game) == {}
+    assert 'id="sdk-assisted" class="badge badge-warning hidden"' in auth.get(f"/sudoku/game/{game.pk}/").content.decode()
+
+
+def test_autofill_finishes_the_game_like_ordinary_moves(auth, game, player):
+    """«Заполнить остальное» is a run of ordinary `place` events with a mark, then the usual end-of-game check."""
+    last = EMPTY[-3:]
+    post(auth, game, *solving_events(skip=last))
+    seq = refresh(game).last_seq
+    fills = [ev(seq + 1 + n, "place", i, int(REF_SOLUTION[i]), autofill=True) for n, i in enumerate(last)]
+    data = post(auth, game, *fills, ev(seq + 4, "complete")).json()
+    assert data["game_status"] == "completed" and data["assisted"] is False
+    assert data["results"] == {str(seq + 4): {"completed": True}}
+    assert [row.payload for row in stored(game)[-4:-1]] == [{"autofill": True}] * 3
+    metrics = services.ensure_analysis(refresh(game)).metrics
+    assert metrics["autofilled"] == 3 and metrics["moves"] == len(EMPTY) - 3
+    assert "автозавершение" in services.frames(game)[-2]["label"]
+    assert auth.get("/sudoku/").content.decode().count("с подсказками") == 0
+
+
+@pytest.mark.parametrize("kind", FLAGS)
 def test_assisted_flag(auth, game, player, kind):
     enable(player, kind)
     assert game.assisted is False
@@ -192,14 +248,6 @@ def test_assisted_flag(auth, game, player, kind):
     assert data["assisted"] is True and refresh(game).assisted is True
     assert auth.get(f"/sudoku/api/games/{game.pk}/").json()["assisted"] is True
     assert 'id="sdk-assisted" class="badge badge-warning"' in auth.get(f"/sudoku/game/{game.pk}/").content.decode()
-
-
-def test_auto_remove_notes_does_not_mark_assisted(auth, game, player):
-    enable(player, "auto_remove_notes")
-    data, row = use(auth, game, "auto_remove_notes")
-    assert data["assisted"] is False and refresh(game).assisted is False and row.payload == {"auto": True}
-    assert services.hints_used(game) == {}
-    assert 'id="sdk-assisted" class="badge badge-warning hidden"' in auth.get(f"/sudoku/game/{game.pk}/").content.decode()
 
 
 def test_next_step_two_stages(auth, game, player):

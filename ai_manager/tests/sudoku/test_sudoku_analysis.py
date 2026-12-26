@@ -9,7 +9,7 @@ from sudoku.analysis import analyze
 from sudoku.engine.solver import direct_singles, solve_logic
 from tests.sudoku.conftest import EMPTY, REF_GIVENS, REF_SOLUTION, REF_STUCK, cell, wrong_digit
 
-T = {"stall_s": 45, "miss_s": 60, "slip_s": 3}
+T = {"stall_s": 45, "miss_s": 60, "idle_s": 20, "slip_s": 3}
 NINE = (cell("с3к7"), 9)
 ORDER = [move for step in solve_logic(REF_GIVENS).steps for move in step.placements]     # how the solver fills the grid
 
@@ -66,7 +66,8 @@ def test_missed_nine_r3c7_is_found_and_only_it():
     assert [(m["cell"], m["digit"]) for m in misses] == [("с3к7", 9)]
     miss = misses[0]
     assert miss["technique"] == "hidden_single_box" and miss["technique_name"] == "Скрытая одиночка в квадрате"
-    assert 300 <= miss["waited_s"] <= 420
+    assert 300 <= miss["waited_s"] <= 420 and miss["idle_s"] == 280          # five minutes of silence minus the first 20 s
+    assert "простоя" in miss["text"]
     assert len(miss["position"]) == 81 and miss["position"][cell("с3к7")] == "0"
     assert direct_singles(miss["position"]).get(NINE) == "hidden_single_box"          # it really was there to take
     assert "с3к7" in miss["text"] and "9" in miss["text"]
@@ -98,7 +99,7 @@ def test_fast_clean_game_has_no_misses():
     assert "w_wing" in metrics["techniques"] and metrics["techniques"]["hidden_single_box"] > 10
 
 
-def test_miss_needs_a_long_wait_without_any_digit():
+def test_miss_needs_a_long_idle_time():
     play = Play()
     first = sorted(play.singles())[:6]
     for move in first[1:]:
@@ -106,11 +107,58 @@ def test_miss_needs_a_long_wait_without_any_digit():
     play.put(*first[0], dt=30)
     assert of(play.rest().run(), "miss") == []
     slow = Play()
-    slow.add("note_add", EMPTY[0], 1, dt=40).add("note_add", EMPTY[0], 2, dt=40)      # busy with notes: still no digit
+    slow.add("note_add", EMPTY[0], 1, dt=60).add("note_add", EMPTY[0], 2, dt=60)      # two long silences: 40 s + 40 s idle
     slow.put(*first[0], dt=1)
     misses = of(slow.rest().run(), "miss")
-    assert (first[0][0] in [cell(m["cell"]) for m in misses]) and all(m["waited_s"] >= 60 for m in misses)
-    assert len(misses) == len(Play().singles())                # everything that was available during that minute
+    assert (first[0][0] in [cell(m["cell"]) for m in misses]) and all(m["waited_s"] >= 121 and m["idle_s"] == 80 for m in misses)
+    assert len(misses) == len(Play().singles())                # everything that was available during those silences
+
+
+def test_busy_start_is_not_a_miss():
+    """The first game from the phone: dozens of moves are there at 0:00 and I am busy with other cells.
+    Two minutes of notes, an action every 15 s — nothing waited while I was idle, so nothing is a miss."""
+    play = Play()
+    for n in range(8):
+        play.add("note_add", EMPTY[n], 1, dt=15)
+    result = play.rest(dt=5).run()
+    assert of(result, "miss") == [] and result["metrics"]["misses"] == 0 and of(result, "stall") == []
+
+
+def test_only_idle_time_counts_towards_a_miss():
+    """A silence between two actions gives its length minus the first 20 s; a miss needs more than 60 s of that."""
+    def game(silences, thresholds=T):
+        play = Play()
+        for n in range(silences):
+            play.add("note_add", EMPTY[n], 1, dt=30)
+        return of(play.rest(dt=1).run(thresholds), "miss")
+    assert game(6) == []                                       # 6 × (30 − 20) = 60 s: not more than the threshold
+    misses = game(7)                                           # 70 s
+    assert len(misses) == len(Play().singles()) and all(m["idle_s"] == 70 and m["waited_s"] >= 211 for m in misses)
+    assert game(7, {**T, "idle_s": 25}) == []                  # 7 × 5 s: the idle threshold comes from the settings
+    paused = Play().add("pause", dt=50).add("resume", dt=0)    # the clock stands still in a pause: one silence of 90 s
+    assert {m["idle_s"] for m in of(paused.put(*ORDER[0], dt=40).rest().run(), "miss")} == {70}
+
+
+def test_autofilled_moves_are_marked_and_are_neither_finds_nor_misses():
+    """«Заполнить остальное» places the last digits: they are the site's moves, not the player's."""
+    play = Play()
+    for move in ORDER[:-6]:
+        play.put(*move)
+    play.add("note_add", ORDER[-1][0], 1, dt=200)              # a long silence: placed by hand they would be misses
+    for n, move in enumerate(ORDER[-6:]):
+        play.put(*move, dt=0, autofill=True)
+    result = play.add("complete", dt=0).run()
+    metrics = result["metrics"]
+    assert of(result, "miss") == [] and metrics["misses"] == 0 and metrics["errors"] == 0
+    assert metrics["autofilled"] == 6 and metrics["moves"] == 52 and sum(metrics["techniques"].values()) == 52
+    marks = of(result, "autofill")
+    assert len(marks) == 1 and marks[0]["count"] == 6 and "Заполнить остальное" in marks[0]["text"]
+    assert Play().rest().run()["metrics"]["autofilled"] == 0
+    by_hand = Play()                                           # the same game with the last six placed by the player
+    for move in ORDER[:-6]:
+        by_hand.put(*move)
+    by_hand.add("note_add", ORDER[-1][0], 1, dt=200)
+    assert of(by_hand.rest(dt=0).run(), "miss") and by_hand.run()["metrics"]["moves"] == 58
 
 
 def test_stall_lists_what_was_available():
@@ -258,12 +306,14 @@ def test_tempo():
 
 
 def test_thresholds_come_from_settings(settings):
-    assert settings.SUDOKU_ANALYSIS == {"stall_s": 45, "miss_s": 60, "slip_s": 3}
+    assert settings.SUDOKU_ANALYSIS == {"stall_s": 45, "miss_s": 60, "idle_s": 20, "slip_s": 3}
+    assert analysis.VERSION >= 3                               # the idle-time rule: older analyses are recomputed
     play = missed_nine(wait=50)
     assert of(play.run(), "miss") == [] and len(of(play.run(), "stall")) == 1
-    strict = play.run({"stall_s": 10, "miss_s": 40, "slip_s": 3})
+    assert of(play.run({"stall_s": 10, "miss_s": 40, "idle_s": 20, "slip_s": 3}), "miss") == []      # 30 s idle
+    strict = play.run({"stall_s": 10, "miss_s": 40, "idle_s": 5, "slip_s": 3})
     assert [(m["cell"], m["digit"]) for m in of(strict, "miss")] == [("с3к7", 9)]
-    assert of(play.run({"stall_s": 55, "miss_s": 60, "slip_s": 3}), "stall") == []
+    assert of(play.run({"stall_s": 55, "miss_s": 60, "idle_s": 20, "slip_s": 3}), "stall") == []
 
 
 def test_technique_wording_is_tentative():

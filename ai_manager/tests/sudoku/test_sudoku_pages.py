@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from sudoku.models import SudokuGame
-from tests.sudoku.conftest import EMPTY, REF_GIVENS, REF_SOLUTION, ev, make_puzzle, post, relabel, solving_events
+from tests.sudoku.conftest import (EMPTY, REF_GIVENS, REF_SOLUTION, ev, finished_game, make_puzzle, post, relabel,
+                                   solving_events)
 
 pytestmark = pytest.mark.django_db
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +48,19 @@ def test_home_continue_history_stats_links(auth, game, player):
     assert history.count("<li") == 2 and history.index("Брошена") < history.index("Решена")      # newest first
     assert "12:34" in history and "1:01" in history and "Эксперт" in history
     assert "sdk-continue" not in html and "с подсказками" not in history
+
+
+def test_history_and_replay_show_the_time_of_sudoku_tz(auth, player, settings):
+    """A game finished at 10:02 UTC was played at 12:02 in Bucharest; the site itself stays in UTC."""
+    from datetime import datetime, timezone
+    assert settings.TIME_ZONE == "UTC" and settings.SUDOKU_TZ == "Europe/Bucharest"
+    winter = finished_game(player, datetime(2026, 12, 26, 10, 2, tzinfo=timezone.utc))
+    summer = finished_game(player, datetime(2026, 7, 1, 21, 30, tzinfo=timezone.utc))        # +3 h: already the next day
+    home = auth.get("/sudoku/").content.decode()
+    assert "26.12.2026 12:02" in home and "02.07.2026 00:30" in home and "26.12.2026 10:02" not in home
+    replay = auth.get(f"/sudoku/game/{winter.pk}/replay/").content.decode()
+    assert "26.12.2026 12:02" in replay and "26.12.2026 10:02" not in replay
+    assert "02.07.2026 00:30" in auth.get(f"/sudoku/game/{summer.pk}/replay/").content.decode()
 
 
 def test_finished_game_page_redirects(auth, game):

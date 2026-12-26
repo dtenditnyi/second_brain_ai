@@ -20,7 +20,11 @@ from .models import SudokuAnalysis, SudokuEvent, SudokuGame, SudokuPuzzle, Sudok
 
 logger = logging.getLogger(__name__)
 
-FLAGS = ("highlight_errors", "check_board", "reveal_cell", "next_step", "auto_notes", "auto_remove_notes")
+FLAGS = ("highlight_errors", "check_board", "reveal_cell", "next_step", "auto_notes")      # hints: need the main switch
+# Conveniences: on by default, independent of the main switch, never make a game «с подсказками».
+# name → (mark on a `place` event, label): `auto` clears the digit from the notes of its row, column and box;
+# `autofill` says the digit was placed by «Заполнить остальное».
+COMFORTS = {"auto_remove_notes": ("auto", "Автоудаление заметок"), "auto_complete": ("autofill", "Автозавершение")}
 HINT_KINDS = ("check_board", "reveal_cell", "next_step", "auto_notes")           # the «Подсказки» menu
 CLIENT_TYPES = ("place", "erase", "note_add", "note_remove", "undo", "redo", "pause", "resume", "hint", "complete",
                 "abandon")
@@ -43,9 +47,11 @@ def get_settings(user):
 
 
 def hint_flags(user):
-    """What is allowed right now: a kind needs both the main switch and its own flag. Read on every request."""
-    row = SudokuSettings.objects.filter(user=user).first()
-    return {flag: bool(row and row.hints_enabled and getattr(row, flag)) for flag in FLAGS}
+    """What is allowed right now: a hint needs both the main switch and its own flag, a convenience only its own.
+    Read on every request."""
+    row = SudokuSettings.objects.filter(user=user).first() or SudokuSettings()      # no row yet: the defaults
+    return {**{flag: row.hints_enabled and getattr(row, flag) for flag in FLAGS},
+            **{flag: getattr(row, flag) for flag in COMFORTS}}
 
 
 def unfinished_game(user):
@@ -171,10 +177,12 @@ def _accept(game, state, event, flags):
     if kind not in CLIENT_TYPES:
         raise Refused(422, "invalid", "Неизвестное действие.")
     solution, payload = game.puzzle.solution, {}
-    if kind == "place" and (event.get("payload") or {}).get("auto"):
-        if not flags["auto_remove_notes"]:
-            raise Refused(403, "hint_disabled", "Автоудаление заметок выключено в настройках.")
-        payload["auto"] = True
+    if kind == "place":
+        for flag, (mark, label) in COMFORTS.items():          # the marks are taken on trust: nothing is computed from them here
+            if (event.get("payload") or {}).get(mark):
+                if not flags[flag]:
+                    raise Refused(403, "hint_disabled", f"{label} выключено в настройках.")
+                payload[mark] = True
     elif kind == "hint":
         payload = _hint(game, state, event, flags)
     elif kind == "complete":
@@ -380,6 +388,8 @@ def _label(event):
     if kind == "hint":
         name = analysis.HINT_NAMES.get(event["payload"].get("kind"), "")
         return f"подсказка «{name}»" + (f": {where}" if where else "")
+    if kind == "place" and event["payload"].get("autofill"):
+        return f"{where} = {digit} (автозавершение)"
     return {"place": f"{where} = {digit}", "erase": f"стёрто в {where}", "note_add": f"заметка {digit} в {where}",
             "note_remove": f"убрана заметка {digit} в {where}"}.get(kind) or EVENT_LABELS.get(kind, kind)
 

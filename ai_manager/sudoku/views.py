@@ -16,7 +16,7 @@ from .models import SudokuGame
 
 HINT_LABELS = {"check_board": "Проверить поле", "reveal_cell": "Открыть клетку", "next_step": "Следующий шаг",
                "auto_notes": "Автозаметки"}
-MODE_LABELS = {"highlight_errors": "подсветка ошибок", "auto_remove_notes": "автоудаление заметок"}
+MODE_LABELS = {"highlight_errors": "подсветка ошибок"}
 
 
 def _error(status, message, **extra):
@@ -131,7 +131,7 @@ def api_settings(request):
     if request.method != "POST":
         return _error(405, "POST only.")
     data = parse_json_body(request)
-    names = ("hints_enabled", *services.FLAGS)
+    names = ("hints_enabled", *services.FLAGS, *services.COMFORTS)
     if data is None or any(type(data[name]) is not bool for name in names if name in data):
         return _error(400, "Ожидаются флажки true/false.")
     row = services.get_settings(request.user)
