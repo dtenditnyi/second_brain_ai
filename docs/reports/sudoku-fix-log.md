@@ -180,7 +180,23 @@ docker compose exec web python manage.py sudoku_load_pool --replace   # один
 
 ## Проверки в конце
 
-RESULTS_PLACEHOLDER
+Последний прогон — на окончательном коде ветки (после правок по ревью):
+
+| Что | Итог |
+|---|---|
+| `manage.py check` | без замечаний |
+| `makemigrations --check --dry-run` | изменений нет (миграция `sudoku` 0005 в ветке) |
+| `npm run build` (пересборка `styles.css`) | файл совпал с закоммиченным |
+| Быстрый набор (`-m "not e2e and not responsive"`) | **1257 passed**, 0 failed (на `main` до ветки — 1237) |
+| Полный e2e + responsive (`-m "e2e or responsive"`) | **508 passed, 3 skipped, 0 failed** |
+| Тесты утечки решения и MCP (`test_sudoku_leaks.py`, `test_sudoku_mcp.py`) | 19 passed |
+
+Пропущенные 3 — те же, что раньше: скриншоты (по `SCREENSHOT_DIR`), проход всего пути на локальном сервере
+(по `SUDOKU_LOCAL_URL`) и один старый.
+
+**Нестабильный `test_task_checkbox_reverts_on_server_error`:** в обоих полных прогонах ветки прошёл. Отдельно он
+падает через раз: на ветке 2 падения из 5 запусков, на нетронутом `main` — 3 из 6 (проверил переключением на `main`).
+От ветки не зависит; сам тест и страница задач не менялись.
 
 ## Что не сделано
 
