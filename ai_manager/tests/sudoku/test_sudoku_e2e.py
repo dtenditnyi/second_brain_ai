@@ -1307,6 +1307,36 @@ def test_replay_slider_and_markers(logged_page, live_server, e2e_user, game, bro
     assert p.evaluate("() => window.__csp") == [] and browser_errors == []
 
 
+# ---- С9: the statistics page ------------------------------------------------------------------------------------
+
+def test_stats_page_on_phone(logged_page, live_server, e2e_user, browser_errors):
+    from django.utils import timezone
+    p = logged_page
+    size(p, PHONE)
+    with _LOCK:
+        for n, seconds in enumerate((500, 420, 380)):
+            finished_game(e2e_user, timezone.now() - timezone.timedelta(days=3 - n), "easy", seconds=seconds, wrong=n % 2)
+        finished_game(e2e_user, timezone.now(), "expert", seconds=1200, assisted=True)
+    p.add_init_script("window.__csp = []; document.addEventListener('securitypolicyviolation', "
+                      "e => window.__csp.push(e.violatedDirective + ' ' + (e.blockedURI || e.sourceFile)));")
+    p.goto(f"{live_server.url}/sudoku/")
+    p.click('a[href="/sudoku/stats/"]')
+    p.wait_for_url("**/sudoku/stats/")
+    row = p.locator("#sdk-stats-levels tbody tr", has_text="Лёгкий")
+    expect(row).to_contain_text("7:13")                        # the average of 500, 420 and 380 s
+    expect(row).to_contain_text("6:20")
+    expect(row.locator("svg.sdk-spark circle")).to_have_count(3)
+    line = row.locator("svg.sdk-spark").bounding_box()
+    assert line["width"] > 40 and line["height"] > 15
+    ys = row.locator("svg.sdk-spark circle").evaluate_all("els => els.map(el => +el.getAttribute('cy'))")
+    assert ys[0] < ys[1] < ys[2]                              # faster and faster: the line goes down
+    expect(p.locator("#sdk-stats-levels tbody tr", has_text="Эксперт")).to_contain_text("20:00")
+    assert p.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    if OUT:
+        p.screenshot(path=os.path.join(OUT, "sudoku_stats_dark_390x844.png"), full_page=True)
+    assert p.evaluate("() => window.__csp") == [] and browser_errors == []
+
+
 # ---- G3: the settings block -----------------------------------------------------------------------------------
 
 def test_settings_block_toggles_hints(logged_page, live_server, e2e_user, game):

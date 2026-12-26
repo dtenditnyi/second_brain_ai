@@ -50,3 +50,10 @@ def sdk_time(ms):
 def sdk_local(moment):
     """A datetime in the sudoku time zone (the site itself runs in UTC)."""
     return moment.astimezone(ZoneInfo(settings.SUDOKU_TZ)) if moment else moment
+
+
+@register.filter
+def sdk_clock(seconds):
+    """Seconds → «12:05»; «—» for nothing."""
+    from ..reports import clock
+    return clock(seconds)

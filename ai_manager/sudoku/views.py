@@ -5,12 +5,13 @@ from datetime import date
 from django.contrib.auth.decorators import login_required
 from django.http import HttpResponseBadRequest, HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 
 from core.views.utils import get_user_config, parse_json_body
 
-from . import pool, services
-from .engine.solver import LEVEL_NAMES, LEVELS
+from . import pool, reports, services
+from .engine.solver import LEVEL_NAMES, LEVELS, technique_name
 from .models import SudokuGame
 
 HINT_LABELS = {"check_board": "Проверить поле", "reveal_cell": "Открыть клетку", "next_step": "Следующий шаг",
@@ -139,3 +140,35 @@ def api_settings(request):
             setattr(row, name, data[name])
     row.save()
     return JsonResponse({"status": "ok", "settings": {name: getattr(row, name) for name in names}})
+
+
+def _spark(times):
+    """Points of the little time chart of a level: x by order, y by time (the fastest is at the bottom)."""
+    low, high = min(times), max(times)
+    return [{"x": round(50 if len(times) == 1 else 4 + 92 * n / (len(times) - 1), 1),
+             "y": round(15 if high == low else 26 - 22 * (t - low) / (high - low), 1), "time": reports.clock(t)}
+            for n, t in enumerate(times)]
+
+
+@login_required(login_url='login')
+@never_cache
+def stats_page(request):
+    """Numbers over finished games; games with hints stand apart. No scores, no awards."""
+    services.ensure_analyses(request.user, limit=500)
+    data = reports.stats(request.user)
+    total, empty = data["all"], {"games": 0, "completed": 0, "avg_s": None, "best_s": None}
+    levels = []
+    for level in LEVELS:
+        clean, assisted = (total[group]["by_level"].get(level) for group in ("clean", "assisted"))
+        if clean or assisted:
+            points = _spark(data["chart"][level]) if level in data["chart"] else []
+            levels.append({"name": LEVEL_NAMES[level], "clean": clean or empty, "assisted": assisted or empty,
+                           "points": points, "line": " ".join(f"{p['x']},{p['y']}" for p in points)})
+    first = reports.finished_games(request.user).first()
+    named = lambda counter: [(technique_name(name), count) for name, count in list(counter.items())[:6]]   # noqa: E731
+    return _page(request, "sudoku/stats.html", total=total, levels=levels, weeks=data["weeks"],
+                 no_error_share=round(100 * total["no_error_games"] / total["completed"]) if total["completed"] else None,
+                 misses_per_game=f"{total['misses'] / total['games']:.1f}".replace(".", ",") if total["games"] else None,
+                 stuck=named(total["stuck_techniques"]), used=named(total["techniques"]),
+                 export_from=timezone.localdate(first.finished_at, services.zone()) if first else None,
+                 export_to=timezone.localdate(timezone=services.zone()))

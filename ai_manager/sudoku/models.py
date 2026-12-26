@@ -78,3 +78,17 @@ class SudokuAnalysis(models.Model):
     metrics = models.JSONField(default=dict)
     findings = models.JSONField(default=list)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class SudokuWeeklyReport(models.Model):
+    """The weekly note that was written to the user's vault, with the numbers it was written from."""
+    user = models.ForeignKey("auth.User", on_delete=models.CASCADE, related_name="sudoku_reports")
+    week_start = models.DateField()
+    metrics = models.JSONField(default=dict)
+    note_path = models.CharField(max_length=500)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "week_start"], name="sudoku_report_week")]
+        ordering = ["week_start"]

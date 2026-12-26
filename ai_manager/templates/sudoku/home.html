@@ -42,6 +42,7 @@
   <section class="glass-card card p-5" aria-labelledby="sdk-history-title">
     <div class="flex flex-wrap items-center gap-3 mb-3">
       <h2 id="sdk-history-title" class="text-lg font-semibold text-fg flex-1">История партий</h2>
+      <a class="btn btn-ghost btn-sm" href="{% url 'sudoku_stats' %}">Статистика</a>
     </div>
     {% if history %}
     <ul id="sdk-history" class="flex flex-col divide-y divide-line">

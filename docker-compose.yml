@@ -85,6 +85,16 @@ services:
       web:
         condition: service_healthy
 
+  # Sudoku: tops up the stock of puzzles, analyses finished games, writes the weekly note (manage.py sudoku_tick).
+  sudoku-scheduler:
+    <<: *app
+    command: ["scheduler", "sudoku_tick"]
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+
   # MCP connector for claude.ai (docs/CLAUDE_CONNECTOR.md): the tunnel sends https://<domain>/mcp
   # to http://mcp:8001. Same image, volumes and vault writer (inter-process lock) as web.
   # Not published on the host; only the tunnel (compose network) reaches it.
