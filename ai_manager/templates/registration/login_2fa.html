@@ -7,8 +7,8 @@
     <meta name="theme-color" content="#0D0D12">
     <style>html{background:#0D0D12}</style>
     <title>Second Brain - Код 2FA</title>
-    {% load static %}
-    <link rel="stylesheet" href="{% static 'css/styles.css' %}">
+    {% load static sudoku_tags %}
+    <link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
 </head>
 <body class="bg-[#0D0D12] min-h-app w-full flex items-center justify-center font-sans overflow-x-hidden py-6">
     <main data-r5-page="login-2fa" class="w-full max-w-md p-4" style="padding-left:max(1rem,var(--safe-left));padding-right:max(1rem,var(--safe-right))">

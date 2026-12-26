@@ -43,7 +43,7 @@ def analyze(givens, solution, events, thresholds):
     shown = None                     # (cell, digit) named by «Следующий шаг»: placing it is not the player's find
     moves = hinted = 0
     first_digit = None
-    place_times, autofilled = [], []
+    place_times, autofilled, filled = [], [], set()           # `filled`: (cell, digit) placed by «Заполнить остальное»
     prev_t = longest_gap = 0
 
     def position():
@@ -147,11 +147,13 @@ def analyze(givens, solution, events, thresholds):
         for other in [c for c, record in placed.items() if state["v"][c] != str(record["digit"])]:
             close(other, t)                                    # the digit is gone: a slip, or the mistake is fixed
         if kind in ("undo", "redo"):                           # a wrong digit that came back without a `place`
-            for back in (c for c in range(81) if state["v"][c] not in (before[c], "0", solution[c])):
+            for back in (c for c in range(81) if state["v"][c] not in (before[c], "0", solution[c])
+                         and (c, state["v"][c]) not in filled):
                 placed[back] = {"t": t, "digit": int(state["v"][back]), "wrong": True, "position": pos,
                                 "conflict": _conflict(before, back, int(state["v"][back]))}
         if auto and state["v"] != before:
             autofilled.append(t)                               # no find, no miss and no mistake of its own
+            filled.add((cell, str(digit)))
         elif kind == "place" and state["v"] != before:
             wrong = str(digit) != solution[cell]
             placed[cell] = {"t": t, "digit": digit, "wrong": wrong, "position": pos,

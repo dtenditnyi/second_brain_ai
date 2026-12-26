@@ -1117,7 +1117,8 @@ def test_no_scroll_on_phone(logged_page, live_server, e2e_user, game, viewport, 
 
 # ---- Feedback from the phone (26.12): the bottom of the page was cut, the controls with it ----------------------
 
-WINDOWS = [(360, 640), (390, 844), (412, 915), (980, 1900)]   # three phones and a phone in «Версия для ПК»
+WINDOWS = [(360, 640), (390, 844), (412, 915), (980, 1900),   # three phones, a phone in «Версия для ПК»,
+           (844, 390), (667, 375)]                            # and two phones on their side
 
 LAST_JS = """() => {
     const vh = window.innerHeight, vw = document.documentElement.clientWidth;
@@ -1183,7 +1184,10 @@ def test_controls_are_inside_the_window(logged_page, live_server, e2e_user, game
     expect(p.locator("#sdk-autofill")).to_be_visible()
     inside("with «Заполнить остальное»", 14)
     actions, button, pad = box(p, "#sdk-actions"), box(p, "#sdk-autofill"), box(p, "#sdk-pad")
-    assert actions[3] <= button[1] and button[3] <= pad[1]                  # the button stands right above the digits
+    if viewport[0] < viewport[1]:
+        assert actions[3] <= button[1] and button[3] <= pad[1]              # the button stands right above the digits
+    else:
+        assert actions[3] <= button[1] and button[2] <= pad[0]              # on its side: under the actions, beside them
 
 
 def test_digit_pad_keeps_clear_of_the_gesture_bar(logged_page, live_server, game):

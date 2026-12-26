@@ -71,3 +71,21 @@ def test_bottom_pinned_content_keeps_clear_of_the_gesture_bar():
     admin = re.search(r"<body[^>]*>", (ROOT / "templates" / "admin_dashboard.html").read_text(encoding="utf-8")).group(0)
     assert "padding-bottom:var(--safe-bottom)" in admin
     assert "env(safe-area-inset-bottom" in CSS and "viewport-fit=cover" in (ROOT / "templates" / "base.html").read_text(encoding="utf-8")
+
+
+def test_stylesheet_address_changes_with_the_file(auth_client):
+    """The service worker answers /static/ from its cache first. New HTML with the old stylesheet has no `.h-app`
+    yet — a body with `overflow: hidden` and no height does not scroll at all. The address carries the hash of
+    the file, so a new stylesheet is a new address and comes from the network together with the new HTML."""
+    import hashlib
+
+    from django.test import Client
+    version = hashlib.md5((ROOT / "static" / "css" / "styles.css").read_bytes()).hexdigest()[:10]
+    for html in (auth_client.get("/").content.decode(), auth_client.get("/settings/").content.decode(),
+                 Client().get("/login/").content.decode()):             # a fresh client: not logged in
+        assert f'href="/static/css/styles.css?v={version}"' in html
+        assert 'styles.css"' not in html                       # no second link without the version
+    for path in TEMPLATES:                                     # every page with a shell class: none is left behind
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"<body[^>]*\b(min-)?h-app\b", text):
+            assert "sudoku_asset 'css/styles.css'" in text and "static 'css/styles.css'" not in text, path.name

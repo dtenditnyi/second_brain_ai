@@ -161,6 +161,17 @@ def test_autofilled_moves_are_marked_and_are_neither_finds_nor_misses():
     assert of(by_hand.rest(dt=0).run(), "miss") and by_hand.run()["metrics"]["moves"] == 58
 
 
+def test_wrong_autofilled_digit_is_not_a_mistake_of_its_own_even_after_redo():
+    """A wrong digit from «Заполнить остальное» follows from an earlier mistake, which is already recorded.
+    Taking it back and returning it with «Вернуть» does not turn it into the player's mistake."""
+    a = EMPTY[0]
+    events = lambda **mark: Play().put(a, wrong_digit(a), **mark).add("undo", dt=1).add("redo", dt=5).add("abandon", dt=5)   # noqa: E731
+    result = events(autofill=True).run()
+    assert of(result, "error") == [] and result["metrics"]["errors"] == 0 and result["metrics"]["autofilled"] == 1
+    assert result["metrics"]["slips"] == 0
+    assert events().run()["metrics"]["errors"] == 1            # the same by hand is a mistake, as before
+
+
 def test_stall_lists_what_was_available():
     play = Play()
     play.add("note_add", EMPTY[0], 1, dt=50)

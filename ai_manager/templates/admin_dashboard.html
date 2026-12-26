@@ -3,14 +3,14 @@
      through the shared design-system tokens while keeping its monospace console character. -->
 <html lang="en" data-theme="{{ config.theme|default:'cyberpunk' }}" data-accent="{{ config.accent_color|default:'purple' }}">
 <head>
-    {% load static %}
+    {% load static sudoku_tags %}
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="{% if config.theme == 'light' %}light{% else %}dark{% endif %}">
     <style>html{background:{% if config.theme == 'light' %}#F8FAFC{% else %}#0D0D12{% endif %}}</style>
     <title>Global Core Control Matrix Engine</title>
     <meta name="csrf-token" content="{{ csrf_token }}">
-    <link rel="stylesheet" href="{% static 'css/styles.css' %}">
+    <link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
     <script src="{% static 'js/csrf.js' %}"></script>
 </head>
 <body class="bg-base text-soft font-sans console h-app flex flex-col overflow-hidden" style="padding-left:var(--safe-left);padding-right:var(--safe-right);padding-bottom:var(--safe-bottom)">

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="{{ config.theme|default:'cyberpunk' }}" data-accent="{{ config.accent_color|default:'cyan' }}">
 <head>
-    {% load static %}
+    {% load static sudoku_tags %}
     <!-- Shared document metadata and compiled application styles. -->
     <meta charset="UTF-8">
     <!-- viewport-fit=cover → safe-area insets on iPhone; resizes-content → the
@@ -13,7 +13,9 @@
     <meta name="csrf-token" content="{{ csrf_token }}">
     <!-- Background painted before the stylesheet arrives: no light/dark flash. -->
     <style>html{background:{% if config.theme == 'light' %}#F8FAFC{% else %}#0D0D12{% endif %}}</style>
-    <link rel="stylesheet" href="{% static 'css/styles.css' %}">
+    <!-- The address carries the file hash: the service worker serves /static/ from its cache first, and new
+         HTML with an old stylesheet would lack the classes the shell stands on. -->
+    <link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
     <!-- Round 5 (F4): installable PWA. -->
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="{% static 'icons/icon.svg' %}" type="image/svg+xml">

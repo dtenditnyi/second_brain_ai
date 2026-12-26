@@ -6,7 +6,6 @@
 
 {% block content %}
 <!-- The board. The grid itself comes from the JSON API; hint controls are rendered only for enabled kinds. -->
-<link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
 <main id="sdk-root" class="sdk-page" data-game="{{ game.pk }}" data-api="{% url 'sudoku_api_game' game.pk %}" data-home="{% url 'sudoku_home' %}">
   <div id="sdk-top" class="sdk-top">
     <span id="sdk-level" class="badge badge-accent">{{ level_name }}</span>
