@@ -1,0 +1,14 @@
+# Auto-deploy: one check of origin/main (triggered by secondbrain-autodeploy.timer).
+[Unit]
+Description=Second Brain auto-deploy (new commits on origin/main)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+ExecStart=/bin/bash __REPO_DIR__/deploy/autodeploy.sh
+# A full rebuild of the image takes 10-20 minutes; a rollback can double that.
+TimeoutStartSec=5400

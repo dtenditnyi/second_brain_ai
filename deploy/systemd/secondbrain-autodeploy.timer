@@ -1,0 +1,12 @@
+# Runs deploy/autodeploy.sh 2 minutes after its previous run finished (so runs never overlap).
+[Unit]
+Description=Second Brain auto-deploy check every 2 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=2min
+AccuracySec=15s
+Unit=secondbrain-autodeploy.service
+
+[Install]
+WantedBy=timers.target

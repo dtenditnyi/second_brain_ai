@@ -105,3 +105,6 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
 
 ## Rules
 - Never read/commit `.env`; external APIs (Gemini, Ollama, GitHub, HF) are always mocked in tests.
+- **Pushing `main` deploys it.** The server checks `origin/main` every 2 minutes (`deploy/autodeploy.sh`, timer
+  `secondbrain-autodeploy`, docs/DEPLOY.md §16) and runs `deploy/update.sh` on a new commit. Push `main` only with the
+  full suite green; keep unfinished work in a branch. One-off server commands still need the owner (the timer runs only `update.sh`).

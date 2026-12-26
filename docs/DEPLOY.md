@@ -464,3 +464,28 @@ Electron + браузерный рабочий стол: ~1–1.5 ГБ RAM пр�
 Проверено тестами (`tests/sudoku/`; сервис в `docker-compose.yml` — `test_sudoku_tick.py::test_compose_has_sudoku_scheduler`). Вживую на сервере
 раздел не запускался — первая проверка после выкладки: открыть `/sudoku/`, начать партию, посмотреть
 `docker compose logs sudoku-scheduler`.
+
+## 16. Автодеплой: сервер сам забирает новый `main`
+
+Раз в 2 минуты таймер `secondbrain-autodeploy.timer` запускает `deploy/autodeploy.sh`. Скрипт делает `git fetch`
+и сравнивает `origin/main` с тем, что сейчас работает (`.deployed_commit`). Нового коммита нет — ничего не происходит
+и ничего не пишется. Есть — запускается обычный `deploy/update.sh` (бэкап → сборка → перезапуск → `/healthz/`, при
+неудаче откат). Правило: **что в `main`, то и на сервере**; незаконченное держать в ветке.
+
+- **Включить (один раз на сервере):** `bash deploy/install-autodeploy.sh` — ставит сервис и таймер, делает пробный запуск.
+  Спросит пароль sudo.
+- **История:** `tail logs/deploy/autodeploy.log` — по строке на событие (`START`, `OK`, `FAILED`, `SKIP`); полный вывод
+  каждого обновления — в `logs/deploy/update-*.log`. Состояние таймера: `systemctl list-timers secondbrain-autodeploy.timer`.
+- **Пауза:** `touch .autodeploy_off`, снять — `rm .autodeploy_off`. Выключить совсем:
+  `sudo systemctl disable --now secondbrain-autodeploy.timer`. Обновить вручную можно всегда: `deploy/update.sh`.
+- **Неудачное обновление не повторяется по кругу:** коммит запоминается в `.autodeploy_failed`, сервер остаётся на
+  прежней версии и ждёт следующего коммита.
+- **Переписанная история** (`push --force`, не fast-forward) не выкатывается: строка `SKIP` в истории, обновлять вручную.
+- **Не мешает ручной работе:** пока идёт `deploy/update.sh`, запущенный руками, или репозиторий на сервере переключён
+  на другую ветку, автодеплой пропускает проверку.
+- **Сообщение в Telegram (по желанию):** в `.env` добавить `AUTODEPLOY_TG_TOKEN` (токен бота) и `AUTODEPLOY_TG_CHAT`
+  (id чата) — придёт «обновлён» или «не прошло, откат».
+- **Что автодеплой не делает:** разовые команды после выката (например `sudoku_load_pool --replace`) — это
+  по-прежнему руками. У Link2Note свой такой же таймер (`link2note-autodeploy`, его `docs/DEPLOY.md`).
+- **Одна сборка за раз:** пока на сервере идёт любой `deploy/update.sh` (ручной или автодеплой Link2Note), проверка
+  пропускается до следующего раза.

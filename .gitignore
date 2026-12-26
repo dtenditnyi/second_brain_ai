@@ -40,3 +40,7 @@ ai_manager/logs/*
 .coverage
 backups/
 .deployed_commit
+# Auto-deploy state on the server (deploy/autodeploy.sh)
+.autodeploy_failed
+.autodeploy_off
+.autodeploy.lock
