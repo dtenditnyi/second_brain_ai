@@ -78,7 +78,7 @@ def start_game(user, level, confirm=None):
                                                  settings=hint_flags(user))
         except IntegrityError:                                # double tap, or the puzzle went to a parallel request
             current = unfinished_game(user)
-            if current:
+            if current and str(confirm) != str(current.pk):   # a confirmed replacement is tried again, not dropped
                 return current
     raise PoolEmpty(level)
 

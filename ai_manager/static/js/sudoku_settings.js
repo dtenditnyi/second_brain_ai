@@ -1,4 +1,4 @@
-/* Settings → «Судоку»: seven checkboxes, saved on change. */
+/* Settings → «Судоку»: seven checkboxes, each saved when it changes. */
 (function () {
     const section = document.getElementById('sudoku-settings');
     if (!section) return;
@@ -13,14 +13,14 @@
         try {
             const res = await fetch('/sudoku/api/settings/', {
                 method: 'POST', headers: window.jsonHeaders(),
-                body: JSON.stringify(Object.fromEntries(boxes.map(box => [box.name, box.checked]))),
+                body: JSON.stringify({ [changed.name]: changed.checked }),     // only what was touched: two quick clicks cannot undo each other
             });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
+            if (!res.ok || (await res.json()).status !== 'ok') throw new Error('HTTP ' + res.status);
             msg.textContent = 'Сохранено.';
-        } catch (error) {
+        } catch (_) {                                           // also a login page instead of JSON (the session expired)
             changed.checked = !changed.checked;
             dim();
-            msg.textContent = 'Не удалось сохранить: ' + error.message;
+            msg.textContent = 'Не удалось сохранить. Обновите страницу и попробуйте ещё раз.';
         }
     }
     boxes.forEach(box => box.addEventListener('change', () => save(box)));

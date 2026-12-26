@@ -22,8 +22,8 @@ from sudoku import services
 from sudoku.engine.grid import PEERS
 from sudoku.game import replay
 from sudoku.models import SudokuGame, SudokuSettings
-from tests.sudoku.conftest import (EMPTY, REF_GIVENS, REF_SOLUTION, enable, ev, make_puzzle, solving_events, stored,
-                                   wrong_digit)
+from tests.sudoku.conftest import (EMPTY, REF_GIVENS, REF_SOLUTION, enable, ev, finished_game, make_puzzle,
+                                   solving_events, stored, wrong_digit)
 from tests.serial_middleware import _LOCK
 from tests.sudoku.test_sudoku_reducer import AUTO, CASES, events_of
 
@@ -263,9 +263,10 @@ def test_full_game(logged_page, live_server, e2e_user, browser_errors, viewport)
 
 # ---- G2: notes ---------------------------------------------------------------------------------------------
 
-def test_notes_mode(logged_page, live_server, game):
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_notes_mode(logged_page, live_server, game, viewport):
     p = logged_page
-    size(p, PHONE)
+    size(p, viewport)
     open_game(p, live_server, game)
     button, label, pad = p.locator("#sdk-notes"), p.locator("#sdk-notes-state"), p.locator("#sdk-pad")
     expect(button).to_have_attribute("aria-pressed", "false")
@@ -314,9 +315,10 @@ def test_notes_mode(logged_page, live_server, game):
 
 # ---- С4-5: undo, redo, the action row ----------------------------------------------------------------------
 
-def test_undo_redo(logged_page, live_server, game):
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_undo_redo(logged_page, live_server, game, viewport):
     p = logged_page
-    size(p, PHONE)
+    size(p, viewport)
     open_game(p, live_server, game)
     tap(p, A, 5)
     tap(p, A, 7)                                              # replacing a digit is one step
@@ -488,9 +490,10 @@ def test_given_cells_locked_and_styled(logged_page, live_server, game):
 
 # ---- С4-7, С6-3: pause -------------------------------------------------------------------------------------
 
-def test_pause_hides_board(logged_page, live_server, game):
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_pause_hides_board(logged_page, live_server, game, viewport):
     p = logged_page
-    size(p, PHONE)
+    size(p, viewport)
     open_game(p, live_server, game)
     tap(p, A, SOL[A])
     p.click("#sdk-notes")
@@ -612,9 +615,10 @@ def play_a_little(p):
     return [("place", A, SOL[A]), ("note_add", B, 2), ("note_add", B, 4), ("place", C, SOL[C]), ("undo", None, None)]
 
 
-def test_reload_mid_game_keeps_state(logged_page, live_server, game):
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_reload_mid_game_keeps_state(logged_page, live_server, game, viewport):
     p = logged_page
-    size(p, PHONE)
+    size(p, viewport)
     open_game(p, live_server, game)
     played = play_a_little(p)
     local = (board(p), notes(p))
@@ -633,9 +637,10 @@ def test_reload_mid_game_keeps_state(logged_page, live_server, game):
     shows(p, C, SOL[C])
 
 
-def test_offline_moves_are_sent_after_reconnect(logged_page, live_server, game):
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_offline_moves_are_sent_after_reconnect(logged_page, live_server, game, viewport):
     p = logged_page
-    size(p, PHONE)
+    size(p, viewport)
     open_game(p, live_server, game)
     tap(p, D, SOL[D])
     synced(p)
@@ -657,12 +662,16 @@ def test_offline_moves_are_sent_after_reconnect(logged_page, live_server, game):
     assert queue(p, game) in (None, [])
 
 
-def test_unsent_queue_survives_reload(logged_page, live_server, game):
+def test_unsent_queue_survives_reload(logged_page, live_server, game, monkeypatch):
     p = logged_page
     size(p, PHONE)
     open_game(p, live_server, game)
-    p.route(EVENTS_URL, lambda route: route.abort())
-    with p.expect_event("requestfailed", lambda r: r.url.endswith("/events/"), timeout=15_000):
+
+    def down(*args):
+        raise RuntimeError("the server does not take moves")
+    # The outage is on the server: a request the page sends while it is being unloaded slips past page.route().
+    monkeypatch.setattr(services, "ingest", down)
+    with p.expect_response(lambda r: r.url.endswith("/events/") and r.status == 500, timeout=15_000):
         played = play_a_little(p)
     local = (board(p), notes(p))
     assert stored(game) == []
@@ -670,12 +679,82 @@ def test_unsent_queue_survives_reload(logged_page, live_server, game):
     ready(p)
     assert (board(p), notes(p)) == local
     expect(p.locator("#sdk-root")).to_have_attribute("data-synced", "0")
-    p.unroute(EVENTS_URL)
+    expect(p.locator("#sdk-unsent")).to_have_text(f"не отправлено: {len(played)}")
+    assert stored(game) == []
+    monkeypatch.undo()
     synced(p)
     assert db_events(game) == played
     state = fresh(game).state
     assert (state["v"], state["n"]) == local == (board(p), notes(p))
     assert queue(p, game) in (None, [])
+
+
+def test_timer_keeps_thinking_time_over_reload(logged_page, live_server, game):
+    """A reload is not a pause, and the time spent thinking before it is not lost."""
+    p = logged_page
+    size(p, PHONE)
+    open_game(p, live_server, game)
+    tap(p, A, SOL[A])
+    synced(p)
+    p.wait_for_timeout(3200)
+    p.reload()
+    ready(p)
+    expect(p.locator("#sdk-root")).to_have_attribute("data-status", "active")
+    assert p.locator("#sdk-timer").inner_text() >= "0:03"
+    tap(p, B, SOL[B])
+    synced(p)
+    first, second = stored(game)
+    assert (first.type, second.type) == ("place", "place") and second.t_ms - first.t_ms >= 3000
+    assert fresh(game).active_ms >= 3000
+
+
+def test_full_grid_is_checked_again_after_a_change_and_after_a_reload(logged_page, live_server, e2e_user, game):
+    p = logged_page
+    size(p, PHONE)
+    last = EMPTY[-1]
+    rest = solving_events(skip=[last])
+    with _LOCK:
+        assert services.ingest(e2e_user, game.pk, rest)[0] == 200
+    open_game(p, live_server, game)
+    msg = p.locator("#sdk-msg")
+    tap(p, last, wrong_digit(last))
+    expect(msg).to_contain_text("Есть ошибка")
+    synced(p)
+    tap(p, last, wrong_digit(last))                           # the same digit again: erased…
+    expect(msg).not_to_contain_text("Есть ошибка")
+    tap(p, last, wrong_digit(last))                           # …and put back: the same full grid is checked again
+    expect(msg).to_contain_text("Есть ошибка")
+    synced(p)
+    assert db_types(game)[len(rest):] == ["place", "check_failed", "erase", "place", "check_failed"]
+    p.reload()                                                # a full grid after a reload gets its answer too
+    ready(p)
+    expect(msg).to_contain_text("Есть ошибка")
+    synced(p)
+    assert db_types(game)[-1] == "check_failed" and fresh(game).status == "active"
+    assert cells_with(p, "sdk-wrong") == set()                # still without the place of the mistake
+
+
+def test_unsent_moves_stay_visible_and_a_game_finished_offline_says_so(logged_page, live_server, e2e_user, game):
+    p = logged_page
+    size(p, PHONE)
+    last = EMPTY[-3:]
+    with _LOCK:
+        assert services.ingest(e2e_user, game.pk, solving_events(skip=last))[0] == 200
+    open_game(p, live_server, game)
+    unsent = p.locator("#sdk-unsent")
+    expect(unsent).to_be_hidden()
+    p.context.set_offline(True)
+    fill(p, last[:2])
+    expect(unsent).to_have_text("не отправлено: 2")           # stays while the moves wait, whatever is pressed next
+    tap(p, last[2], SOL[last[2]])
+    expect(unsent).to_have_text("не отправлено: 4")           # the third digit and the request to check the grid
+    expect(p.locator("#sdk-msg")).to_contain_text("проверю, когда появится сеть")
+    m = p.evaluate(FIT_JS)
+    assert m["overflowing"] == [] and m["mainScrollHeight"] <= m["mainClientHeight"]
+    p.context.set_offline(False)
+    expect(p.locator("#sdk-done")).to_be_visible(timeout=15_000)
+    expect(unsent).to_be_hidden()
+    assert fresh(game).status == "completed" and db_types(game)[-1] == "complete"
 
 
 # ---- С4-10/11: another tab, lost answers, an expired session -------------------------------------------------

@@ -111,6 +111,7 @@
     const api = root.dataset.api;
     const storeKey = `sb-sudoku:${document.body.dataset.uid}:${root.dataset.game}`;
     const noticeKey = storeKey + ':notice';
+    const clockKey = storeKey + ':t';             // play time when the page was left: a reload loses no thinking time
     const board = $('sdk-board'), pad = $('sdk-pad'), msgBox = $('sdk-msg'), msgText = $('sdk-msg-text');
     const cells = [...board.querySelectorAll('.sdk-cell')];
     const menus = [['sdk-menu-btn', 'sdk-menu'], ['sdk-hints-btn', 'sdk-hints-menu']].filter(([button]) => $(button));
@@ -120,6 +121,7 @@
     let stopped = false;                        // the session expired: nothing is sent until the page is reloaded
     let locked = true;                          // input is blocked while the game loads or a hint is on its way
     let leaving = false;                        // the page is being reloaded or left: no automatic pause
+    let sendFailed = false;                     // the last batch did not get through: «не отправлено» stays visible
     let baseMs = 0, runningSince = null;        // play time without pauses
     let selected = null, notesMode = false, stepStage = 1, hinted = null, lastChecked = null;
     const wrong = new Map();                    // cell → digit the SERVER called wrong (hints enabled); nothing is checked here
@@ -158,11 +160,23 @@
 
     function setSynced() {
         root.dataset.synced = !queue.length && !inflight ? '1' : '0';
+        const waiting = queue.length && (sendFailed || stopped || !navigator.onLine);
+        $('sdk-unsent').textContent = waiting ? 'не отправлено: ' + queue.length : '';
+        $('sdk-unsent').classList.toggle('hidden', !waiting);
+    }
+
+    function saveClock() {
+        try { localStorage.setItem(clockKey, String(elapsed())); } catch (_) { /* the server time is used then */ }
+    }
+
+    function forget() {
+        queue = [];
+        saveQueue();
+        try { localStorage.removeItem(clockKey); } catch (_) { /* nothing to remove */ }
     }
 
     function leave() {
-        queue = [];
-        saveQueue();
+        forget();
         window.location.href = root.dataset.home;
     }
 
@@ -187,6 +201,7 @@
         let data;
         try {
             const res = await fetch(api, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+            if (res.status >= 500) throw new TypeError('HTTP ' + res.status);
             data = await res.json();
             if (!res.ok) throw new TypeError('HTTP ' + res.status);
         } catch (error) {
@@ -201,6 +216,12 @@
         status = data.game_status;
         baseMs = data.active_ms;
         runningSince = null;
+        try {
+            const prefix = `sb-sudoku:${document.body.dataset.uid}:`;      // older games of this user left nothing to send
+            Object.keys(localStorage).filter(key => key.startsWith(prefix) && key !== storeKey && !key.startsWith(storeKey + ':'))
+                .forEach(key => localStorage.removeItem(key));
+            baseMs = Math.max(baseMs, Number(localStorage.getItem(clockKey)) || 0);
+        } catch (_) { /* no storage: the time of the last stored action */ }
         // Only events the server has not seen: the rest it already applied (the answer was lost on a reload),
         // applying them again would undo twice.
         // shortcut: unsent moves of two devices on one game can mix after a reload (the tail of the longer queue is
@@ -233,6 +254,7 @@
         render();
         msg(note, true);
         flush();
+        if (playing()) checkFull();                             // a full grid waits for its answer after a reload too
     }
 
     // ---- Actions ------------------------------------------------------------------------------------------
@@ -250,8 +272,9 @@
         if (type === 'resume') status = 'active';
         stepStage = 1;
         hinted = null;
+        if (state.v.includes('0')) lastChecked = null;          // the same full grid is offered again after a change
         saveQueue();
-        msg('');
+        if (!stopped) msg('');
         render();
         clearTimeout(timer);
         timer = setTimeout(flush, 400);
@@ -265,7 +288,9 @@
     function checkFull() {
         if (state.v.includes('0') || state.v === lastChecked) return;
         lastChecked = state.v;
-        if (act('complete')) flush();
+        if (!act('complete')) return;
+        flush();
+        if (!navigator.onLine) msg('Поле проверю, когда появится сеть', true);
     }
 
     function pressDigit(digit) {
@@ -340,15 +365,20 @@
                 method: 'POST', headers: window.jsonHeaders(), body: JSON.stringify({ events: batch }), keepalive,
             });
         } catch (_) {
+            sendFailed = true;
             return;                                             // no network: the queue stays, a timer tries again
         }
-        if (res.status >= 500) return;
+        sendFailed = res.status >= 500;
+        if (sendFailed) return;
         try {
             data = await res.json();
         } catch (_) {
             return expired();                                   // a login page or a CSRF page instead of JSON
         }
-        if (res.status === 409 && data.code === 'game_finished') return leave();
+        if (res.status === 409 && data.code === 'game_finished') {     // finished elsewhere: its page is the replay now
+            forget();
+            return window.location.reload();
+        }
         if (!res.ok) return resync();
         queue = queue.filter(event => event.seq > data.last_seq);
         saveQueue();
@@ -369,8 +399,7 @@
         stopClock();
         status = 'completed';
         locked = true;
-        queue = [];
-        saveQueue();
+        forget();
         $('sdk-done-time').textContent = 'Время: ' + clock(baseMs);
         $('sdk-done').classList.remove('hidden');
         render();
@@ -430,6 +459,7 @@
         msg(text, kind === 'next_step' && Boolean(result.text));
         render();
         checkFull();
+        if (document.visibilityState === 'hidden') pause();     // the tab was left while the hint was on its way
     }
 
     // ---- Rendering ----------------------------------------------------------------------------------------
@@ -573,12 +603,22 @@
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {            // tab left or the screen went dark: pause and save
             if (!leaving) pause();
+            saveClock();
             flush(true);
         }
     });
-    window.addEventListener('offline', () => msg('Нет сети — ходы сохранятся и отправятся позже', true));
-    window.addEventListener('pagehide', () => flush(true));
-    window.addEventListener('online', () => flush());
+    window.addEventListener('offline', () => {
+        setSynced();
+        msg('Нет сети — ходы сохранятся и отправятся позже', true);
+    });
+    window.addEventListener('pagehide', () => {
+        saveClock();
+        flush(true);
+    });
+    window.addEventListener('online', () => {
+        setSynced();
+        flush();
+    });
     setInterval(() => {
         if (state) $('sdk-timer').textContent = clock(elapsed());
     }, 500);

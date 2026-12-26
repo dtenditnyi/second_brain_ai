@@ -32,6 +32,7 @@
   </div>
   <div class="sdk-info">
     <span id="sdk-assisted" class="badge badge-warning{% if not game.assisted %} hidden{% endif %}">с подсказками</span>
+    <span id="sdk-unsent" class="badge badge-muted hidden"></span>
     <p id="sdk-msg" class="sdk-msg" role="status" aria-live="polite">{% if modes %}<span id="sdk-modes" class="sdk-modes" title="Включено: {{ modes|join:", " }}">Вкл.: {{ modes|join:", " }}</span>{% endif %}<span id="sdk-msg-text"></span></p>
   </div>
 

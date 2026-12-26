@@ -282,6 +282,43 @@ def test_double_new_game_redirects_to_existing(auth, ref_puzzle):
     assert SudokuGame.objects.filter(status="active").count() == 1
 
 
+def test_new_game_survives_a_parallel_request(player, ref_puzzle, monkeypatch):
+    """Two requests at once: the loser of the race gets the winner's game; a confirmed replacement is tried again."""
+    from django.db import IntegrityError
+    make_puzzle(relabel(REF_GIVENS), relabel(REF_SOLUTION))
+    make_puzzle(relabel(REF_GIVENS, "3", "4"), relabel(REF_SOLUTION, "3", "4"))
+    real, calls = services.new_state, []
+
+    def lost_race(givens):                                     # the other request took the place first
+        calls.append(givens)
+        if len(calls) == 1:
+            raise IntegrityError("sudoku_one_unfinished_game")
+        return real(givens)
+    monkeypatch.setattr(services, "new_state", lost_race)
+    game = services.start_game(player, "expert")               # nobody's game exists after the rollback: tried again
+    assert len(calls) == 2 and game.status == "active" and SudokuGame.objects.count() == 1
+
+    calls.clear()
+    new = services.start_game(player, "expert", confirm=game.pk)       # the replacement loses a race for the puzzle
+    assert len(calls) == 2 and new.pk != game.pk and new.status == "active"
+    assert refresh(game).status == "abandoned" and SudokuGame.objects.filter(status="active").count() == 1
+
+    calls.clear()
+    assert services.start_game(player, "expert").pk == new.pk and calls == []     # no confirmation: the game goes on
+
+
+def test_parallel_batches_for_one_seq_give_resync(auth, game, monkeypatch):
+    from django.db import IntegrityError
+
+    def taken(*args, **kwargs):
+        raise IntegrityError("sudoku_event_seq")
+    monkeypatch.setattr(SudokuEvent.objects, "bulk_create", taken)
+    response = post(auth, game, ev(1, "place", A, 5))
+    assert response.status_code == 409 and response.json() == {
+        "status": "error", "code": "resync", "msg": response.json()["msg"], "last_seq": 0}
+    assert not stored(game) and refresh(game).state["v"] == REF_GIVENS
+
+
 def test_new_game_rejects_unknown_level_and_get(auth, ref_puzzle):
     assert auth.post("/sudoku/new/", {"level": "godlike"}).status_code == 400
     assert auth.get("/sudoku/new/").status_code == 405

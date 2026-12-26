@@ -900,8 +900,9 @@ body.scroll-locked .scroll-container {
     white-space: nowrap;
 }
 .sdk-msg.is-alert { color: var(--warning); font-weight: 600; }
-/* Its own box, so that a long list of modes is cut inside the row and never sticks out of a narrow phone. */
-.sdk-modes { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; font-size: 0.75rem; }
+/* Own boxes, so that a long message or list of modes is cut inside the row and never sticks out of a narrow phone. */
+.sdk-msg > span { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.sdk-modes { font-size: 0.75rem; }
 
 /* The board is the largest square that fits the free space (container query units). */
 .sdk-board-wrap {
@@ -1123,6 +1124,16 @@ body.scroll-locked .scroll-container {
     text-align: left;
 }
 .sdk-finding:hover, .sdk-finding:focus-visible { background: var(--bg-glass); color: var(--text-primary); }
+
+/* ---- Statistics: a table by level with a small time chart in each row ---- */
+.sdk-table { width: 100%; border-collapse: collapse; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.sdk-table th, .sdk-table td { padding: 0.5rem 0.625rem; text-align: left; border-bottom: 1px solid var(--border-glass); white-space: nowrap; }
+.sdk-table thead th { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
+.sdk-table tbody th { font-weight: 600; color: var(--text-primary); }
+.sdk-table td { color: var(--text-secondary); }
+.sdk-spark { width: 7rem; height: 2rem; color: var(--active-accent); overflow: visible; }
+.sdk-spark polyline { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.sdk-spark circle { fill: currentColor; }
 }
 /* The site's «no network» banner would cover the controls; the game page says it in its own message row (outside the layer: the base rule is unlayered). */
 body:has(.sdk-page) #offline-banner { display: none; }
