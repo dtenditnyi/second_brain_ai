@@ -20,7 +20,8 @@ class SudokuPuzzle(models.Model):
 
 
 class SudokuSettings(models.Model):
-    """Hints are off by default. A kind works only when both the main switch and its own flag are on."""
+    """Hints are off by default: a kind works only when both the main switch and its own flag are on.
+    The two conveniences at the end are on by default and do not depend on the main switch."""
     user = models.OneToOneField("auth.User", on_delete=models.CASCADE, related_name="sudoku_settings")
     hints_enabled = models.BooleanField(default=False)
     highlight_errors = models.BooleanField(default=False)
@@ -28,7 +29,8 @@ class SudokuSettings(models.Model):
     reveal_cell = models.BooleanField(default=False)
     next_step = models.BooleanField(default=False)
     auto_notes = models.BooleanField(default=False)
-    auto_remove_notes = models.BooleanField(default=False)
+    auto_remove_notes = models.BooleanField(default=True)
+    auto_complete = models.BooleanField(default=True)
 
 
 class SudokuGame(models.Model):

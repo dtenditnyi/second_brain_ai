@@ -401,4 +401,4 @@ SUDOKU_REPORT_FOLDER = os.getenv('SUDOKU_REPORT_FOLDER', '02 - Areas/Games/Sudok
 SUDOKU_SITE_URL = os.getenv('SUDOKU_SITE_URL', CSRF_TRUSTED_ORIGINS[0] if CSRF_TRUSTED_ORIGINS else '').rstrip('/')
 # Analysis thresholds in seconds: a stall, a missed simple move, a finger slip.
 SUDOKU_ANALYSIS = {'stall_s': _env_int('SUDOKU_STALL_S', 45), 'miss_s': _env_int('SUDOKU_MISS_S', 60),
-                   'slip_s': _env_int('SUDOKU_SLIP_S', 3)}
+                   'idle_s': _env_int('SUDOKU_IDLE_S', 20), 'slip_s': _env_int('SUDOKU_SLIP_S', 3)}

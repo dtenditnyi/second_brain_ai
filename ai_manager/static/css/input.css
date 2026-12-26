@@ -652,6 +652,14 @@ body.scroll-locked .scroll-container {
     overflow: hidden !important;
 }
 
+/* The height of the VISIBLE window. 100vh is the height with the browser bars hidden (Chrome on Android): a shell
+   that tall hangs below the screen while the address bar is shown. dvh follows the bars; the vh line before it is
+   only for browsers without dvh. Two Tailwind classes cannot do it: the built file sorts the dvh one first and
+   vh wins. (The minified build keeps dvh alone — with two declarations and with @supports alike: every browser
+   Tailwind v4 is built for knows dvh.) Checked by tests/test_viewport_height.py. */
+.h-app { height: 100vh; height: 100dvh; }
+.min-h-app { min-height: 100vh; min-height: 100dvh; }
+
 /* Safe-area padding helpers (iPhone notch / home indicator, landscape). */
 .pt-safe { padding-top: max(1rem, var(--safe-top)); }
 .pb-safe { padding-bottom: max(1rem, var(--safe-bottom)); }
@@ -1040,6 +1048,19 @@ body.scroll-locked .scroll-container {
     color: var(--accent-contrast);
     box-shadow: var(--glow-active);
 }
+/* «Заполнить остальное»: shown only when every empty cell has one digit left. Styled here and not with .btn:
+   .btn is outside the layers and would win over the sizes this layer gives the button on large windows. */
+.sdk-autofill {
+    flex: none;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--active-accent);
+    color: var(--accent-contrast);
+    font-size: 0.9375rem;
+    font-weight: 700;
+}
 .sdk-pad {
     display: grid;
     grid-template-columns: repeat(9, minmax(0, 1fr));
@@ -1086,10 +1107,26 @@ body.scroll-locked .scroll-container {
     .sdk-action { min-height: 3.5rem; font-size: 0.8125rem; }
     .sdk-digit { min-height: 4.5rem; font-size: 1.875rem; }
 }
+/* A tablet in portrait and a phone in «Версия для ПК» (a window of about 980×1900 px drawn 2.4 times smaller):
+   the controls grow with the height of the window, or they are too small to see and to hit. */
+@media (min-width: 600px) and (max-width: 1023.98px) and (orientation: portrait) {
+    .sdk-action { min-height: clamp(3.5rem, 6.5dvh, 8rem); font-size: clamp(0.8125rem, 1.4dvh, 1.5rem); }
+    .sdk-action > span:first-child { font-size: clamp(1.125rem, 2.2dvh, 2.25rem); }
+    .sdk-digit { min-height: clamp(4.5rem, 8.5dvh, 10rem); font-size: clamp(1.875rem, 3.6dvh, 3.75rem); }
+    .sdk-left { font-size: clamp(0.6875rem, 1.4dvh, 1.5rem); }
+    .sdk-autofill { min-height: clamp(2.75rem, 5.5dvh, 6.5rem); font-size: clamp(0.875rem, 1.6dvh, 1.75rem); }
+}
 @media (orientation: landscape) and (max-height: 600px) and (max-width: 1023.98px) {
     .sdk-action { min-height: 2.75rem; flex-direction: row; gap: 0.375rem; }
     .sdk-digit { min-height: 2.75rem; flex-direction: row; gap: 0.25rem; font-size: 1.125rem; }
     .sdk-left { margin-top: 0; }
+    /* A phone on its side has width to spare and no height: the actions (and «Заполнить остальное» under them)
+       stand next to the digits, not above them — one column was taller than a 375 px window. */
+    .sdk-page { grid-template-columns: minmax(0, 1fr) minmax(16rem, 24rem); }
+    .sdk-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: center; align-items: center; gap: 0.375rem 0.75rem; }
+    .sdk-actions { grid-column: 1; grid-row: 1; }
+    .sdk-autofill { grid-column: 1; grid-row: 2; }
+    .sdk-pad { grid-column: 2; grid-row: 1 / span 2; }
 }
 
 /* ---- Replay of a finished game: an ordinary scrolling page with the same board ---- */

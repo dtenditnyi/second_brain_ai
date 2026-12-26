@@ -6,7 +6,6 @@
 
 {% block content %}
 <!-- Replay of a finished game: the frames come from the server (sudoku.services.frames), the script only shows them. -->
-<link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
 <main id="sdk-replay" class="px-4 py-6 sm:p-8 max-w-3xl mx-auto w-full" data-givens="{{ game.puzzle.givens }}" data-frames="{{ frames_json }}">
   <header class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
     <h1 class="text-2xl font-bold text-fg flex-1 min-w-40">Повтор партии</h1>
@@ -28,6 +27,7 @@
     <div><dt>Затупы</dt><dd>{{ metrics.stalls }}</dd></div>
     <div><dt>Ошибки в заметках</dt><dd>{{ metrics.note_errors }}</dd></div>
     <div><dt>Без обоснования</dt><dd>{{ metrics.unexplained }}</dd></div>
+    {% if metrics.autofilled %}<div><dt>Автозавершение</dt><dd>{{ metrics.autofilled }}</dd></div>{% endif %}
   </dl>
 
   <div class="sdk-replay-wrap">

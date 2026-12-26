@@ -6,6 +6,7 @@ from django import template
 from django.conf import settings
 from django.contrib.staticfiles import finders
 from django.templatetags.static import static
+from django.utils import timezone
 
 from .. import services
 
@@ -18,15 +19,20 @@ KIND_ROWS = (
     ("reveal_cell", "Открыть клетку", "Ставит правильную цифру в выбранную клетку."),
     ("next_step", "Следующий шаг", "Первое нажатие — техника и область, второе — клетка и цифра."),
     ("auto_notes", "Автозаметки", "Заполняет возможные цифры во всех пустых клетках."),
-    ("auto_remove_notes", "Автоудаление заметок", "После хода убирает эту цифру из заметок строки, столбца и "
-                                                  "квадрата. Удобство: партию «с подсказками» не делает."),
+)
+COMFORT_ROWS = (
+    ("auto_remove_notes", "Автоудаление заметок", "Поставил цифру — она убирается из заметок её строки, столбца и "
+                                                  "квадрата. Отмена хода возвращает и заметки."),
+    ("auto_complete", "Автозавершение", "Когда у каждой пустой клетки осталась одна возможная цифра, над цифрами "
+                                        "появляется кнопка «Заполнить остальное». Верно ли поле, она не проверяет."),
 )
 
 
 @register.inclusion_tag("sudoku/_settings_block.html", takes_context=True)
 def sudoku_settings_block(context):
     row = services.get_settings(context["request"].user)
-    return {"row": row, "kinds": [(name, label, hint, getattr(row, name)) for name, label, hint in KIND_ROWS]}
+    rows = lambda group: [(name, label, hint, getattr(row, name)) for name, label, hint in group]   # noqa: E731
+    return {"row": row, "kinds": rows(KIND_ROWS), "comforts": rows(COMFORT_ROWS)}
 
 
 @register.simple_tag
@@ -48,8 +54,11 @@ def sdk_time(ms):
 
 @register.filter
 def sdk_local(moment):
-    """A datetime in the sudoku time zone (the site itself runs in UTC)."""
-    return moment.astimezone(ZoneInfo(settings.SUDOKU_TZ)) if moment else moment
+    """A datetime in the sudoku time zone (the site itself runs in UTC).
+
+    Naive on purpose: the `date` filter turns an aware value back into the site's zone before it formats it.
+    """
+    return timezone.make_naive(moment, ZoneInfo(settings.SUDOKU_TZ)) if moment else moment
 
 
 @register.filter

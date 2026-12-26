@@ -12,7 +12,7 @@ from .engine import solver
 from .engine.grid import BOX, COL, PEERS, ROW, cell_name
 from .game import Invalid, apply_event, new_state
 
-VERSION = 2
+VERSION = 3
 HINT_NAMES = {"check_board": "Проверить поле", "reveal_cell": "Открыть клетку", "next_step": "Следующий шаг",
               "auto_notes": "Автозаметки"}
 
@@ -36,21 +36,21 @@ def _conflict(values, cell, digit):
 
 def analyze(givens, solution, events, thresholds):
     """→ {"metrics": {...}, "findings": [...]}; `events` are dicts with t_ms, type, cell, digit, payload."""
-    stall_ms, miss_ms, slip_ms = (thresholds[key] * 1000 for key in ("stall_s", "miss_s", "slip_s"))
+    stall_ms, miss_ms, idle_ms, slip_ms = (thresholds[key] * 1000 for key in ("stall_s", "miss_s", "idle_s", "slip_s"))
     state = new_state(givens)
     findings, techniques, stuck, hints = [], Counter(), Counter(), Counter()
     placed = {}                      # cell → an own digit standing there: when, which, wrong or not
     shown = None                     # (cell, digit) named by «Следующий шаг»: placing it is not the player's find
     moves = hinted = 0
     first_digit = None
-    place_times = []
-    prev_t = last_digit_t = longest_gap = 0
+    place_times, autofilled, filled = [], [], set()           # `filled`: (cell, digit) placed by «Заполнить остальное»
+    prev_t = longest_gap = 0
 
     def position():
         return "".join(ch if ch == solution[i] else "0" for i, ch in enumerate(state["v"]))
 
     def simple_moves(since, where):
-        return {key: {"since": since, "technique": kind, "position": where}
+        return {key: {"since": since, "idle": 0, "technique": kind, "position": where}
                 for key, kind in solver.direct_singles(where).items()}
 
     def close(cell, t):
@@ -75,12 +75,13 @@ def analyze(givens, solution, events, thresholds):
 
     def miss(key, item, t, done):
         name = cell_name(key[0])
-        waited = _seconds(t - item["since"])
+        waited, idle = _seconds(t - item["since"]), _seconds(item["idle"])
         end = "" if done else " и так и не был сделан"
         findings.append({"type": "miss", "t_ms": item["since"], "cell": name, "digit": key[1],
                          "technique": item["technique"], "technique_name": solver.technique_name(item["technique"]),
-                         "waited_s": waited, "position": item["position"], "placed": done,
-                         "text": f"Пропуск: ход {name} = {key[1]} — {_named(item['technique'])} — был доступен {waited} с{end}."})
+                         "waited_s": waited, "idle_s": idle, "position": item["position"], "placed": done,
+                         "text": f"Пропуск: ход {name} = {key[1]} — {_named(item['technique'])} — был доступен {waited} с, "
+                                 f"из них {idle} с простоя{end}."})
 
     pos = position()
     available = simple_moves(0, pos)
@@ -109,13 +110,13 @@ def analyze(givens, solution, events, thresholds):
                              "available": options, "technique": technique,
                              "technique_name": solver.technique_name(technique) if technique else None,
                              "text": f"Затуп {_seconds(gap)} с. {text}"})
+        # A miss counts idle time only: of every silence between two actions, what is left after its first idle_s.
+        # A move that waits while the player is busy elsewhere (other digits, notes) is not a miss.
+        for item in available.values() if gap > idle_ms else ():
+            item["idle"] += gap - idle_ms
+            item["missed"] = item["idle"] > miss_ms
         reveal = kind == "hint" and payload.get("kind") == "reveal_cell"
-        if kind == "place" or reveal or number == len(events) - 1:
-            for item in available.values():                    # simple moves that waited too long without any digit
-                if t - max(item["since"], last_digit_t) > miss_ms:
-                    item["missed"] = True
-            if kind == "place" or reveal:
-                last_digit_t = t
+        auto = kind == "place" and bool(payload.get("autofill"))  # «Заполнить остальное»: the site's move, not the player's
         before, notes_before = state["v"], list(state["n"])
         try:
             apply_event(givens, state, event)
@@ -146,10 +147,14 @@ def analyze(givens, solution, events, thresholds):
         for other in [c for c, record in placed.items() if state["v"][c] != str(record["digit"])]:
             close(other, t)                                    # the digit is gone: a slip, or the mistake is fixed
         if kind in ("undo", "redo"):                           # a wrong digit that came back without a `place`
-            for back in (c for c in range(81) if state["v"][c] not in (before[c], "0", solution[c])):
+            for back in (c for c in range(81) if state["v"][c] not in (before[c], "0", solution[c])
+                         and (c, state["v"][c]) not in filled):
                 placed[back] = {"t": t, "digit": int(state["v"][back]), "wrong": True, "position": pos,
                                 "conflict": _conflict(before, back, int(state["v"][back]))}
-        if kind == "place" and state["v"] != before:
+        if auto and state["v"] != before:
+            autofilled.append(t)                               # no find, no miss and no mistake of its own
+            filled.add((cell, str(digit)))
+        elif kind == "place" and state["v"] != before:
             wrong = str(digit) != solution[cell]
             placed[cell] = {"t": t, "digit": digit, "wrong": wrong, "position": pos,
                             "conflict": _conflict(before, cell, digit) if wrong else None}
@@ -174,7 +179,7 @@ def analyze(givens, solution, events, thresholds):
             for key, item in available.items():
                 if key in fresh:
                     fresh[key] = item                          # still waiting since the same moment
-                elif item.get("missed") and new_pos[key[0]] == str(key[1]):
+                elif item.get("missed") and new_pos[key[0]] == str(key[1]) and not auto:
                     miss(key, item, t, True)
             pos, available = new_pos, fresh
         prev_t = prev_t if idle else t
@@ -184,6 +189,10 @@ def analyze(givens, solution, events, thresholds):
     for key, item in available.items():
         if item.get("missed"):
             miss(key, item, prev_t, False)
+    if autofilled:
+        findings.append({"type": "autofill", "t_ms": autofilled[0], "count": len(autofilled),
+                         "text": f"Автозавершение: цифр поставлено кнопкой «Заполнить остальное» — {len(autofilled)}; "
+                                 "это не ходы игрока."})
     findings.sort(key=lambda finding: finding["t_ms"])
     count = Counter(finding["type"] for finding in findings)
     thirds = None
@@ -193,6 +202,7 @@ def analyze(givens, solution, events, thresholds):
     metrics = {"version": VERSION, "active_s": _seconds(prev_t), "moves": moves, "errors": count["error"],
                "slips": count["slip"], "misses": count["miss"], "stalls": count["stall"],
                "note_errors": count["note_error"], "unexplained": count["unexplained"], "hinted_moves": hinted,
+               "autofilled": len(autofilled),
                "hints": dict(hints), "techniques": dict(techniques), "stuck_techniques": dict(stuck),
                "first_digit_s": None if first_digit is None else _seconds(first_digit), "thirds_s": thirds,
                "longest_gap_s": _seconds(longest_gap)}

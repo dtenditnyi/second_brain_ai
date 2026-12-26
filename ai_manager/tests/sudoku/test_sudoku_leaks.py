@@ -41,8 +41,8 @@ def test_no_solution_in_any_response_while_unfinished(auth, game, player):
         [ev(10, "complete")],                                                                    # not full → 422
         [ev(10, "hint", A, kind="reveal_cell")], [ev(10, "hint", kind="check_board")],           # disabled → 403
         [ev(10, "hint", kind="next_step", stage=2)], [ev(10, "hint", kind="auto_notes")],
-        [ev(10, "place", B, 5, auto=True)],
-        solving_events(start=10, skip=[A, B]) + [ev(66, "place", B, wrong_digit(B)), ev(67, "complete")],   # «Есть ошибка»
+        [ev(10, "place", B, wrong_digit(B), auto=True, autofill=True), ev(11, "erase", B)],      # conveniences: no verdict
+        solving_events(start=12, skip=[A, B]) + [ev(68, "place", B, wrong_digit(B), autofill=True), ev(69, "complete")],   # «Есть ошибка»
     ]
     for batch in batches:
         bodies.append(post(auth, game, *batch).content.decode())
@@ -76,6 +76,30 @@ def test_wrong_and_right_answers_identical(auth, game, player, flags):
         assert state["v"][A] == str(digit) and state["u"][0] == [[A, 0, 0, digit, 0]]
         seen[name] = (answer.content, pages, api)
     assert seen["right"] == seen["wrong"]
+
+
+def test_autofill_tells_nothing_about_the_board(auth, game, player):
+    """«Заполнить остальное» is counted in the browser from the digits on the board. The server takes the marked
+    moves like any others: the same answers for right and wrong digits, and «Есть ошибка» without a place at the end."""
+    seen = {}
+    last = EMPTY[-3:]
+    for name, digits in (("right", [int(REF_SOLUTION[i]) for i in last]), ("wrong", [wrong_digit(i) for i in last])):
+        SudokuGame.objects.filter(pk=game.pk).update(state=game.state, last_seq=0, active_ms=0, status="active", finished_at=None)
+        game.events.all().delete()
+        post(auth, game, *solving_events(skip=last))
+        fills = [ev(56 + n, "place", i, d, autofill=True) for n, (i, d) in enumerate(zip(last, digits))]
+        answer = post(auth, game, *fills)
+        assert answer.status_code == 200 and answer.json()["results"] == {} and answer.json()["assisted"] is False
+        pages = views(auth, game)
+        pages.pop("/sudoku/api/games/{id}/")
+        seen[name] = (answer.content, pages)
+    assert seen["right"] == seen["wrong"]
+    failed = post(auth, game, ev(59, "complete")).json()       # the wrong board: the usual answer, no cell, no digit
+    assert failed["results"] == {"59": {"check_failed": True}} and failed["game_status"] == "active"
+    assert REF_SOLUTION not in json.dumps(failed) and "wrong" not in json.dumps(failed)
+    script = (ROOT / "static" / "js" / "sudoku_game.js").read_text(encoding="utf-8")
+    body = script.split("function autofill()", 1)[1].split("function ", 1)[0]
+    assert "fetch" not in body and "hint(" not in body          # no request of its own: only queued `place` events
 
 
 def test_active_game_views_identical_for_right_and_wrong_move(auth, game, player):

@@ -1080,7 +1080,7 @@ FIT_JS = """() => {
             overflowing.push(`${name(el)} ${Math.round(r.left)},${Math.round(r.top)}–${Math.round(r.right)},${Math.round(r.bottom)}`);
     }
     const sizes = selector => [...document.querySelectorAll(selector)].map(el => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
-    return {vw, vh, mainScrollHeight: main.scrollHeight, mainClientHeight: main.clientHeight, mainScrollWidth: main.scrollWidth,
+    return {vw, vh, bodyHeight: document.body.getBoundingClientRect().height, mainScrollHeight: main.scrollHeight, mainClientHeight: main.clientHeight, mainScrollWidth: main.scrollWidth,
             mainClientWidth: main.clientWidth, docWidth: document.documentElement.scrollWidth, docHeight: document.documentElement.scrollHeight,
             overflowing: overflowing.slice(0, 15), cells: sizes('.sdk-cell'), digits: sizes('.sdk-digit'), actions: sizes('.sdk-action')};
 }"""
@@ -1113,6 +1113,155 @@ def test_no_scroll_on_phone(logged_page, live_server, e2e_user, game, viewport, 
     hint(p, "auto_notes")                                     # the fullest page there is: notes everywhere, the
     expect(p.locator("#sdk-assisted")).to_be_visible()        # «с подсказками» badge next to the «Подсказки» button
     fits("after a hint")
+
+
+# ---- Feedback from the phone (26.12): the bottom of the page was cut, the controls with it ----------------------
+
+WINDOWS = [(360, 640), (390, 844), (412, 915), (980, 1900),   # three phones, a phone in «Версия для ПК»,
+           (844, 390), (667, 375)]                            # and two phones on their side
+
+LAST_JS = """() => {
+    const vh = window.innerHeight, vw = document.documentElement.clientWidth;
+    const shown = [...document.querySelectorAll('#sdk-actions .sdk-action, #sdk-autofill, #sdk-pad .sdk-digit')]
+        .filter(el => getComputedStyle(el).display !== 'none');
+    return shown.map(el => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.bottom - 2);    // what a finger meets at its lower edge
+        return {id: el.id || el.dataset.digit, left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width,
+                height: r.height, reachable: el.disabled || top === el || el.contains(top), vh, vw};
+    });
+}"""
+
+
+def lone_cells(count):
+    """Empty cells of the reference grid that do not see each other: alone on a full board each has one digit left."""
+    picked = []
+    for i in EMPTY:
+        if all(i not in PEERS[j] for j in picked):
+            picked.append(i)
+    return picked[:count]
+
+
+def play_up_to(user, game, left, wrong=None):
+    """Everything is placed right on the server except the cells `left` (and `wrong`, which gets a wrong digit)."""
+    events = solving_events(skip=[*left, *([wrong] if wrong is not None else [])])
+    if wrong is not None:
+        events.append(ev(len(events) + 1, "place", wrong, wrong_digit(wrong)))
+    status, body = services.ingest(user, game.pk, events)
+    assert status == 200, body
+
+
+@pytest.mark.parametrize("viewport", WINDOWS, ids=[f"{w}x{h}" for w, h in WINDOWS])
+def test_controls_are_inside_the_window(logged_page, live_server, e2e_user, game, viewport):
+    """The digit pad and the action row are whole inside the visible window and nothing scrolls — also at
+    980×1900, where the phone showed the board only."""
+    p = logged_page
+    size(p, viewport)
+
+    def inside(when, buttons):
+        m = p.evaluate(FIT_JS)
+        assert (m["vw"], m["vh"]) == viewport
+        assert m["bodyHeight"] == viewport[1], f"{when}: the shell is {m['bodyHeight']} px tall in a window of {viewport[1]}"
+        assert m["docHeight"] <= viewport[1] and m["docWidth"] <= viewport[0], f"{when}: the page scrolls {m}"
+        assert m["mainScrollHeight"] <= m["mainClientHeight"] and m["mainScrollWidth"] <= m["mainClientWidth"], f"{when}: {m}"
+        assert m["overflowing"] == [], when
+        last = p.evaluate(LAST_JS)
+        assert len(last) == buttons, f"{when}: {[b['id'] for b in last]}"
+        for b in last:
+            assert b["top"] >= 0 and b["left"] >= 0 and b["right"] <= viewport[0] + 0.5, f"{when}: {b}"
+            assert b["bottom"] <= viewport[1] + 0.5, f"{when}: {b['id']} ends at {b['bottom']} in a window of {viewport[1]}"
+            assert b["height"] >= 43.5 and b["width"] >= 30 and b["reachable"], f"{when}: {b}"
+        if viewport[0] >= 900:                                # drawn 2.4 times smaller on the phone: still a finger wide
+            assert min(b["height"] for b in last) >= 100 and min(b["width"] for b in last) >= 100, f"{when}: {last}"
+        return last
+
+    open_game(p, live_server, game)
+    last = inside("start", 13)
+    assert max(b["bottom"] for b in last) == last[-1]["bottom"]             # the pad is the last thing on the page
+    left = lone_cells(3)
+    play_up_to(e2e_user, game, left)
+    open_game(p, live_server, game)
+    expect(p.locator("#sdk-autofill")).to_be_visible()
+    inside("with «Заполнить остальное»", 14)
+    actions, button, pad = box(p, "#sdk-actions"), box(p, "#sdk-autofill"), box(p, "#sdk-pad")
+    if viewport[0] < viewport[1]:
+        assert actions[3] <= button[1] and button[3] <= pad[1]              # the button stands right above the digits
+    else:
+        assert actions[3] <= button[1] and button[2] <= pad[0]              # on its side: under the actions, beside them
+
+
+def test_digit_pad_keeps_clear_of_the_gesture_bar(logged_page, live_server, game):
+    """safe-area-inset-bottom (the system gesture bar of an edge-to-edge phone): the pad ends above it, nothing scrolls."""
+    p = logged_page
+    size(p, PHONE)
+    cdp = p.context.new_cdp_session(p)
+    cdp.send("Emulation.setSafeAreaInsetsOverride", {"insets": {"bottom": 34, "bottomMax": 34}})
+    open_game(p, live_server, game)
+    last, m = p.evaluate(LAST_JS), p.evaluate(FIT_JS)
+    assert len(last) == 13 and PHONE[1] - 34 - 8 <= max(b["bottom"] for b in last) <= PHONE[1] - 34 + 0.5, last[-1]
+    assert m["overflowing"] == [] and m["mainScrollHeight"] <= m["mainClientHeight"] and m["docHeight"] <= PHONE[1]
+
+
+def test_autofill_button_fills_the_rest(logged_page, live_server, e2e_user, game, browser_errors):
+    """Every empty cell has one digit left → «Заполнить остальное» places them as ordinary moves. The button looks at
+    the board only: with a mistake on it the button is still there, and the end is the usual «Есть ошибка»."""
+    p = logged_page
+    size(p, PHONE)
+    open_game(p, live_server, game)
+    fill_button = p.locator("#sdk-autofill")
+    expect(fill_button).to_be_hidden()                        # the start: cells have many candidates
+    left = lone_cells(3)
+    wrong = next(i for i in EMPTY if i not in left and all(i not in PEERS[j] for j in left))
+    play_up_to(e2e_user, game, left, wrong)
+    open_game(p, live_server, game)
+    expect(fill_button).to_be_visible()
+    expect(fill_button).to_have_text("Заполнить остальное")
+    fill_button.click()
+    expect(p.locator("#sdk-msg")).to_contain_text("Есть ошибка")
+    expect(fill_button).to_be_hidden()
+    assert board(p).count("0") == 0 and all(board(p)[i] == str(SOL[i]) for i in left)
+    synced(p)
+    rows = stored(game)[-4:]
+    assert [(row.type, row.cell, row.digit) for row in rows[:3]] == [("place", i, SOL[i]) for i in left]
+    assert [row.payload for row in rows[:3]] == [{"autofill": True}] * 3 and rows[3].type == "check_failed"
+    assert fresh(game).assisted is False and fresh(game).status == "active"
+    expect(p.locator("#sdk-assisted")).to_be_hidden()
+
+    p.click("#sdk-undo")                                      # ordinary moves: undo takes the last one back…
+    shows(p, left[-1], 0)
+    expect(fill_button).to_be_visible()                       # …and the one empty cell can be filled again
+    tap(p, wrong, SOL[wrong])                                 # the mistake is fixed by hand
+    fill_button.click()
+    expect(p.locator("#sdk-done")).to_be_visible(timeout=15_000)
+    done = fresh(game)
+    assert done.status == "completed" and done.assisted is False and done.state["v"] == REF_SOLUTION
+    metrics = services.ensure_analysis(done).metrics
+    assert metrics["autofilled"] == 4 and metrics["hints"] == {}
+    assert browser_errors == []
+
+
+def test_auto_remove_notes_is_on_by_default(logged_page, live_server, e2e_user, game):
+    """No settings touched, hints off: a placed digit leaves the notes of its row, column and box; undo brings them back."""
+    p = logged_page
+    open_game(p, live_server, game)
+    assert not SudokuSettings.objects.filter(user=e2e_user, hints_enabled=True).exists()
+    far = next(i for i in EMPTY if i not in PEERS[A] and i != A)
+    p.click("#sdk-notes")
+    for cell in (B, far):
+        tap(p, cell, SOL[A])
+    tap(p, B, SOL[A] % 9 + 1)
+    p.click("#sdk-notes")
+    tap(p, A, SOL[A])
+    bit, other = 1 << SOL[A] - 1, 1 << SOL[A] % 9
+    shows(p, B, 0, other)                                     # gone from the same row
+    shows(p, far, 0, bit)                                     # a cell that does not see it keeps its note
+    p.click("#sdk-undo")
+    shows(p, A, 0)
+    shows(p, B, 0, bit | other)
+    synced(p)
+    assert stored(game)[-2].payload == {"auto": True} and fresh(game).assisted is False
+    expect(p.locator("#sdk-hints-btn")).to_have_count(0)
+    expect(p.locator("#sdk-modes")).to_have_count(0)
 
 
 # ---- G7: the layout of the reference, the colours of the site -------------------------------------------------

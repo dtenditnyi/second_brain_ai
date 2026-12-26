@@ -139,7 +139,7 @@ def test_analysis_recomputed_on_new_version(auth, game, monkeypatch):
 
 def test_analysis_uses_the_thresholds_of_the_settings(auth, game, settings):
     play(auth, game)                                            # the mistake stayed for 10 s
-    settings.SUDOKU_ANALYSIS = {"stall_s": 45, "miss_s": 60, "slip_s": 30}
+    settings.SUDOKU_ANALYSIS = {"stall_s": 45, "miss_s": 60, "idle_s": 20, "slip_s": 30}
     metrics = services.ensure_analysis(game).metrics
     assert (metrics["slips"], metrics["errors"]) == (1, 0)
 

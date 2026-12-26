@@ -1,7 +1,9 @@
 """Puzzle generator: a random full grid, then digits are removed while the puzzle stays valid.
 
 Every puzzle has exactly one solution and is solvable by the logic solver alone; its level is the
-level of the hardest technique the solver needed. Run as a script to build the pool file:
+level of the hardest technique the solver needed. The easier levels also have their number of givens
+(`GIVENS`): a grid dug to the minimum needs only singles too, but with 24 givens it is long and dull.
+Run as a script to build the pool file:
 
     python -m sudoku.engine.generator --seed 1 --seconds 600 --need easy=40,medium=40,hard=40,expert=40,master=40
 """
@@ -14,29 +16,47 @@ from .solver import LEVELS, TECHNIQUES, grade, solve_logic
 # Every level but the last is dug under a rule «stay solvable by techniques up to this level»: a random
 # minimal grid almost never needs only box singles, and lands on «expert» about once in 300 tries.
 _DIG_RULE = {LEVELS[n]: {t.id for t in TECHNIQUES if t.level <= n} for n in range(len(LEVELS) - 1)}
+GIVENS = {"easy": (36, 40), "medium": (32, 35), "hard": (28, 31)}       # how many digits a grid starts with; the
+ALL_DIGITS = ("easy", "medium")                                         # other levels are dug to the minimum. Here
+                                                                        # no digit 1–9 is missing among the givens.
 
 
-def _dig(solution, rng, allowed=None):
+def fits(givens, level):
+    """Does the grid look like its level: the number of givens and, on the easier levels, every digit among them."""
+    low, high = GIVENS.get(level, (0, 81))
+    return low <= 81 - givens.count("0") <= high and (level not in ALL_DIGITS or len(set(givens) - {"0"}) == 9)
+
+
+def _dig(solution, rng, allowed=None, stop=0, keep_digits=False):
     """Remove digits in random order. With `allowed` the grid must stay solvable by those techniques
-    (which also proves the solution is unique); without it only uniqueness is kept."""
+    (which also proves the solution is unique); without it only uniqueness is kept.
+    Digging ends at `stop` givens; `keep_digits` never removes the last copy of a digit."""
     puzzle = list(solution)
     order = list(range(81))
     rng.shuffle(order)
+    left = 81
     for i in order:
-        saved, puzzle[i] = puzzle[i], "0"
+        if left == stop:
+            break
+        saved = puzzle[i]
+        if keep_digits and puzzle.count(saved) == 1:
+            continue
+        puzzle[i] = "0"
         text = "".join(puzzle)
-        ok = solve_logic(text, allowed).solved if allowed else count_solutions(text) == 1
-        if not ok:
+        if solve_logic(text, allowed).solved if allowed else count_solutions(text) == 1:
+            left -= 1
+        else:
             puzzle[i] = saved
     return "".join(puzzle)
 
 
 def make(rng, rule=None):
-    """One graded puzzle as a dict, or None when the dug grid is not solvable by logic."""
+    """One graded puzzle as a dict, or None when the dug grid is not solvable by logic or does not look like its level."""
     solution = random_solution(rng)
-    givens = _dig(solution, rng, _DIG_RULE.get(rule))
+    stop = rng.randint(*GIVENS[rule]) if rule in GIVENS else 0
+    givens = _dig(solution, rng, _DIG_RULE.get(rule), stop, rule in ALL_DIGITS)
     graded = grade(givens)
-    return {"givens": givens, "solution": solution, **graded} if graded else None
+    return {"givens": givens, "solution": solution, **graded} if graded and fits(givens, graded["level"]) else None
 
 
 def generate(level, rng=None, deadline=None):

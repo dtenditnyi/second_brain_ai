@@ -6,7 +6,6 @@
 
 {% block content %}
 <!-- The board. The grid itself comes from the JSON API; hint controls are rendered only for enabled kinds. -->
-<link rel="stylesheet" href="{% sudoku_asset 'css/styles.css' %}">
 <main id="sdk-root" class="sdk-page" data-game="{{ game.pk }}" data-api="{% url 'sudoku_api_game' game.pk %}" data-home="{% url 'sudoku_home' %}">
   <div id="sdk-top" class="sdk-top">
     <span id="sdk-level" class="badge badge-accent">{{ level_name }}</span>
@@ -59,6 +58,7 @@
       <button type="button" id="sdk-erase" class="sdk-action"><span aria-hidden="true">⌫</span><span>Стереть</span></button>
       <button type="button" id="sdk-notes" class="sdk-action" aria-pressed="false"><span aria-hidden="true">✎</span><span>Заметки <b id="sdk-notes-state">ВЫКЛ</b></span></button>
     </div>
+    {% if flags.auto_complete %}<button type="button" id="sdk-autofill" class="sdk-autofill hidden">Заполнить остальное</button>{% endif %}
     <div id="sdk-pad" class="sdk-pad" role="group" aria-label="Цифры">
       {% for d in digits %}<button type="button" class="sdk-digit" data-digit="{{ d }}" aria-label="Цифра {{ d }}"><span>{{ d }}</span><span class="sdk-left" data-left="{{ d }}"></span></button>{% endfor %}
     </div>

@@ -1,6 +1,7 @@
 """The bundled stock: 200+ generated grids, each with one solution, solvable without guessing, graded by the table."""
 from collections import Counter
 
+from sudoku.engine import generator
 from sudoku.engine.brute import count_solutions, solve
 from sudoku.engine.grid import Grid
 from sudoku.engine.solver import BY_ID, LEVELS, ORDER
@@ -8,7 +9,7 @@ from sudoku.engine.solver import BY_ID, LEVELS, ORDER
 
 def test_pool_has_enough_puzzles_per_level_and_no_repeats(pool_solved):
     per_level = Counter(puzzle["level"] for puzzle, _ in pool_solved)
-    assert set(per_level) == set(LEVELS) and min(per_level.values()) >= 30, per_level
+    assert set(per_level) == set(LEVELS) and min(per_level.values()) >= 40, per_level
     assert len(pool_solved) >= 200
     assert len({puzzle["givens"] for puzzle, _ in pool_solved}) == len(pool_solved)
 
@@ -55,12 +56,30 @@ def test_no_step_of_any_technique_contradicts_the_solution(pool_solved):
             "w_wing", "xy_chain"} <= set(used), used
 
 
-def test_level_does_not_follow_the_number_of_empty_cells(pool_solved):
-    """Spec: difficulty is the hardest technique, not how many cells are empty."""
+def test_every_pool_puzzle_has_the_number_of_givens_of_its_level(pool_solved):
+    """Easy 36–40 givens, medium 32–35, hard 28–31 (expert and master are dug to the minimum, as before);
+    on easy and medium every digit 1–9 is among the givens."""
+    ranges = {"easy": (36, 40), "medium": (32, 35), "hard": (28, 31), "expert": (17, 30), "master": (17, 30)}
+    seen = {level: set() for level in LEVELS}
+    for puzzle, _ in pool_solved:
+        givens, level = puzzle["givens"], puzzle["level"]
+        count = 81 - givens.count("0")
+        low, high = ranges[level]
+        assert low <= count <= high, (level, count, givens)
+        if level in ("easy", "medium"):
+            assert set(givens) == set("0123456789"), (level, givens)
+        assert generator.fits(givens, level)
+        seen[level].add(count)
+    assert all(len(counts) > 1 for counts in seen.values()), seen
+
+
+def test_level_is_still_the_hardest_technique_not_the_number_of_empty_cells(pool_solved):
+    """The ranges shape easy, medium and hard; the level itself still comes from the technique (the table above),
+    and where there is no range it does not follow the number of holes."""
     empties = {level: [puzzle["givens"].count("0") for puzzle, _ in pool_solved if puzzle["level"] == level]
                for level in LEVELS}
-    assert min(empties["master"]) < max(empties["hard"])      # a master grid with fewer holes than some hard grid
-    assert min(empties["expert"]) < max(empties["medium"])
+    assert min(empties["master"]) < max(empties["expert"])    # a master grid with fewer holes than some expert grid
+    assert min(empties["expert"]) < max(empties["master"])
 
 
 def test_rating_grows_with_how_often_the_hardest_technique_is_needed(pool_solved):

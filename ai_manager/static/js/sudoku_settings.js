@@ -1,4 +1,4 @@
-/* Settings → «Судоку»: seven checkboxes, each saved when it changes. */
+/* Settings → «Судоку»: hints and conveniences, each checkbox saved when it changes. */
 (function () {
     const section = document.getElementById('sudoku-settings');
     if (!section) return;
