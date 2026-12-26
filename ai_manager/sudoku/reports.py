@@ -12,7 +12,7 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 
 from core.models import UserSettings
-from core.notes_service import md_path
+from core.notes_service import note_on_disk
 from core.paths import get_user_paths
 from core.tasks_md import validate_tags
 from core.vault_writer import vault_apply
@@ -231,7 +231,7 @@ def write_weekly_report(user, monday, metrics=None):
 
     def operation(root):
         # Read inside the operation: after a push conflict it runs again on the freshly pulled file.
-        path = md_path(root, rel)
+        real, path = note_on_disk(root, rel)      # the folder as spelled in the vault: no «Games» next to «games»
         old = path.read_text(encoding="utf-8") if path.exists() else ""
         tail = old.split(HEADING, 1)[1] if HEADING in old else ""
         tail = "\n".join(line for line in tail.splitlines() if line.strip() != MOC).strip()
@@ -240,7 +240,7 @@ def write_weekly_report(user, monday, metrics=None):
             return [], rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode("utf-8"))
-        return [rel], rel
+        return [real], rel
 
     vault_apply(user, operation, f"sudoku: weekly report {week_label(monday)}")
     SudokuWeeklyReport.objects.update_or_create(user=user, week_start=monday, defaults={"metrics": metrics, "note_path": rel})
@@ -258,7 +258,7 @@ def due_weeks(now):
 
 def _link_is_last(user, monday):
     """False when text stands after the link in the local clone: Claude added its review with append_to_note."""
-    path = md_path(get_user_paths(user)["notes_dir"], note_path(monday))      # a read of the clone: no lock, no pull
+    path = note_on_disk(get_user_paths(user)["notes_dir"], note_path(monday))[1]      # a read of the clone: no lock, no pull
     return not path.exists() or path.read_text(encoding="utf-8").rstrip().endswith(MOC)
 
 

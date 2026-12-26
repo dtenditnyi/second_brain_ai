@@ -76,6 +76,18 @@ def test_report_folder_setting(player, vault, tmp_path, settings):
     assert path == "09 - Test/Судоку/Судоку — неделя 2026-W52.md" and "## 1. Партии" in note(vault, tmp_path, path)
 
 
+def test_report_lands_in_the_folder_as_it_is_spelled_in_the_vault(player, vault, tmp_path):
+    """Connector v2 rule (no case twins): on the Linux server «Games» next to «games» would be two folders."""
+    from tests.vault_helpers import clone, commit_and_push
+    commit_and_push(clone(vault, tmp_path / "phone"), "02 - Areas/games/Sudoku/Правила.md", "x")
+    three_games(player)
+    reports.write_weekly_report(player, WEEK)
+    assert NOTE.replace("Games", "games") in remote_files(vault) and NOTE not in remote_files(vault)
+    assert reports._link_is_last(player, WEEK)
+    notes_service.append_to_note(player, NOTE, "Разбор.")       # after the link, as an old client would
+    assert not reports._link_is_last(player, WEEK)
+
+
 def test_report_goes_through_vault_writer(player, vault, monkeypatch):
     three_games(player)
     calls = []
