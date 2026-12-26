@@ -237,6 +237,8 @@ def test_autofill_finishes_the_game_like_ordinary_moves(auth, game, player):
     metrics = services.ensure_analysis(refresh(game)).metrics
     assert metrics["autofilled"] == 3 and metrics["moves"] == len(EMPTY) - 3
     assert "автозавершение" in services.frames(game)[-2]["label"]
+    replay = auth.get(f"/sudoku/game/{game.pk}/replay/").content.decode()
+    assert "<dt>Автозавершение</dt><dd>3</dd>" in replay and "Заполнить остальное" in replay      # marked in the analysis
     assert auth.get("/sudoku/").content.decode().count("с подсказками") == 0
 
 
