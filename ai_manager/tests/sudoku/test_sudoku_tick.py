@@ -172,7 +172,7 @@ def test_loop_survives_a_failed_round(monkeypatch, capsys):
     assert rounds == [1, 1] and "boom" in capsys.readouterr().err
 
 
-LIGHT = ["sudoku.management.commands.sudoku_tick", "sudoku.reports", "sudoku.services"]
+LIGHT = ["sudoku.management.commands.sudoku_tick", "sudoku.reports", "sudoku.services", "sudoku.mcp_tools"]
 
 
 def test_light_imports():

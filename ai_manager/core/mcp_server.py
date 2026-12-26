@@ -428,6 +428,11 @@ def task_complete(task_id: str, ctx: Context) -> dict[str, Any]:
     return _call(ctx, "task_complete", _tasks_note(ctx), run, write=True)
 
 
+from sudoku import mcp_tools as _sudoku_tools  # noqa: E402  three read-only tools of the sudoku section
+
+_sudoku_tools.register(mcp, _call, READ)
+
+
 # --------------------------------------------------------------------------- ASGI app
 
 def build_app():

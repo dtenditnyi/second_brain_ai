@@ -47,6 +47,20 @@ AI: `core/rag_engine.py` (LlamaIndex + Chroma + HuggingFace embeddings; Ollama l
 - Security: `docs/security/REVIEW.md` / `QUESTIONS.md`; CSP via Django `SECURE_CSP` (inline scripts need `nonce="{{ csp_nonce }}"`),
   `REGISTRATION_OPEN`, login throttling, `VAULT_GIT_PROTOCOLS`, `manage.py check_vault_urls`.
 
+## Sudoku (app `sudoku`, `/sudoku/`, branch `feature/sudoku`)
+- Spec/plan/report: `docs/specs/sudoku.md`, `sudoku-plan.md`, `docs/reports/sudoku-summary.md`. Second Django app, same login.
+- `sudoku/engine/` (pure: grid, 18-technique logic solver, generator; no Django/AI), `sudoku/pool.py` + `data/pool.json`
+  (200 bundled puzzles; `manage.py sudoku_load_pool` / `sudoku_fill_pool`).
+- Game is event-sourced: `sudoku/game.py` reducer == the one in `static/js/sudoku_game.js` (shared cases
+  `tests/sudoku/reducer_cases.json`); `sudoku/services.py` (start, `ingest` of client-numbered events, hints, analysis cache,
+  replay frames, export). The solution NEVER goes to the browser or MCP before the game ends; hints are off by default
+  (`SudokuSettings`, block in site settings) and the server refuses a disabled kind (`tests/sudoku/test_sudoku_leaks.py`).
+- `sudoku/analysis.py` (mistakes/misses/stalls, no AI), `sudoku/reports.py` (weekly note via `vault_writer.vault_apply`, keeps
+  everything under `## 🤖 Разбор Claude`), `manage.py sudoku_tick` (compose service `sudoku-scheduler`),
+  `sudoku/mcp_tools.py` (read-only `sudoku_games/game/stats`, registered at the end of `core/mcp_server.py`).
+- `services`, `reports`, `mcp_tools`, `sudoku_tick` must stay light: no import of `sudoku.views` / `core.views` (torch).
+- Tests: `tests/sudoku/` (e2e in `test_sudoku_e2e.py`; its `one_connection` fixture serialises DB access with the live server).
+
 ## Commands (run from `ai_manager/`, Windows venv at `../venv`)
 - Local server on a SQLite **copy** of the DB (never the prod DB). On a fresh checkout create the copy first
   (only if missing): `cp db.sqlite3 audit_copy_db.sqlite3` (path override: env `AUDIT_SQLITE_PATH`). Default port 8000.
