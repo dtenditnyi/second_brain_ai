@@ -59,7 +59,7 @@
       <button type="button" id="sdk-erase" class="sdk-action"><span aria-hidden="true">⌫</span><span>Стереть</span></button>
       <button type="button" id="sdk-notes" class="sdk-action" aria-pressed="false"><span aria-hidden="true">✎</span><span>Заметки <b id="sdk-notes-state">ВЫКЛ</b></span></button>
     </div>
-    {% if flags.auto_complete %}<button type="button" id="sdk-autofill" class="btn btn-solid sdk-autofill hidden">Заполнить остальное</button>{% endif %}
+    {% if flags.auto_complete %}<button type="button" id="sdk-autofill" class="sdk-autofill hidden">Заполнить остальное</button>{% endif %}
     <div id="sdk-pad" class="sdk-pad" role="group" aria-label="Цифры">
       {% for d in digits %}<button type="button" class="sdk-digit" data-digit="{{ d }}" aria-label="Цифра {{ d }}"><span>{{ d }}</span><span class="sdk-left" data-left="{{ d }}"></span></button>{% endfor %}
     </div>

@@ -35,7 +35,7 @@
 
         <section class="glass-card card p-4 sm:p-5 min-w-0" aria-labelledby="weeks-title">
             <h2 id="weeks-title" class="text-lg font-bold text-fg mb-3">Все недели</h2>
-            <ul class="flex flex-col max-h-[50vh] overflow-y-auto overscroll-contain pr-1">
+            <ul class="flex flex-col max-h-[50dvh] overflow-y-auto overscroll-contain pr-1">
                 {% for w in weeks %}
                 <li><a href="{% url 'notes' %}?path={{ w.path|urlencode }}" class="flex items-center justify-between gap-3 min-h-11 px-2 rounded-md hover:bg-surface {% if w.current %}text-fg font-semibold{% else %}text-soft{% endif %}">
                     <span class="break-words min-w-0">{{ w.name }}</span><span class="text-xs text-muted shrink-0">{{ w.date }}</span></a></li>
@@ -54,7 +54,7 @@
                 <button type="button" class="icon-btn text-2xl leading-none -mr-2 -mt-2" aria-label="Закрыть" data-carry-close>&times;</button>
             </div>
             <p class="text-sm text-soft mb-3" id="carry-summary"></p>
-            <pre id="carry-diff" class="diff-view text-xs rounded-lg border border-line p-3 overflow-auto max-h-[50vh] whitespace-pre-wrap break-words"></pre>
+            <pre id="carry-diff" class="diff-view text-xs rounded-lg border border-line p-3 overflow-auto max-h-[50dvh] whitespace-pre-wrap break-words"></pre>
             <div class="flex flex-wrap gap-2 mt-4 justify-end">
                 <button type="button" class="btn btn-ghost min-h-11" data-carry-close>Отмена</button>
                 <button type="button" class="btn btn-primary min-h-11" id="carry-apply">Перенести (один коммит)</button>

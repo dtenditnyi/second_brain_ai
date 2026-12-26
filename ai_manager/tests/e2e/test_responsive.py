@@ -72,6 +72,39 @@ def test_no_horizontal_overflow_and_key_elements_visible(browser, live_server, s
         ctx.close()
 
 
+BOTTOM_JS = """() => {
+    const vh = window.innerHeight, main = document.getElementById('main-content');
+    const visible = el => { const s = getComputedStyle(el), r = el.getBoundingClientRect();
+                            return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 1 && r.height > 1; };
+    main.scrollTop = main.scrollHeight;                        // the end of the page
+    let last = main.querySelector('main');
+    for (let kids; (kids = [...last.children].filter(visible)).length;) last = kids[kids.length - 1];
+    const r = last.getBoundingClientRect();
+    return {vh, bodyHeight: document.body.getBoundingClientRect().height, docHeight: document.documentElement.scrollHeight,
+            shellBottom: main.getBoundingClientRect().bottom, lastBottom: r.bottom, lastTop: r.top,
+            last: last.tagName.toLowerCase() + (last.id ? '#' + last.id : '')};
+}"""
+
+
+@pytest.mark.parametrize("size", [(360, 640), (390, 844), (412, 915), (980, 1900)], ids=lambda s: f"{s[0]}x{s[1]}")
+@pytest.mark.parametrize("name", ["home", "tasks", "settings", "chat"])
+def test_bottom_of_the_page_is_not_cut(browser, live_server, seeded, name, size):
+    """Feedback from a phone (26.12.2026): the bottom of every page hung below the screen. The shell is exactly as
+    tall as the window, so the last element of a page — scrolled to its end — is whole inside the window."""
+    width, height = size
+    ctx, page = open_page(browser, live_server, name, width, height)
+    try:
+        m = page.evaluate(BOTTOM_JS)
+        assert m["vh"] == height and m["bodyHeight"] == height, m          # 100dvh: not a pixel more than the window
+        assert m["docHeight"] <= height and m["shellBottom"] <= height + 0.5, m     # the document itself never scrolls
+        assert m["lastTop"] >= 0 and m["lastBottom"] <= height + 0.5, f"the last element is cut: {m}"
+        if name == "chat":                                                 # nothing scrolls here: the composer is pinned
+            box = page.locator("#chat-input").bounding_box()
+            assert box["y"] + box["height"] <= height + 0.5, box
+    finally:
+        ctx.close()
+
+
 @pytest.mark.parametrize("width", [360, 390, 768])
 def test_mobile_menu_opens_on_small_screens(browser, live_server, seeded, width):
     ctx, page = open_page(browser, live_server, "home", width)
