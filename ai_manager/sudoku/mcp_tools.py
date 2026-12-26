@@ -111,7 +111,8 @@ def register(mcp, call, READ):
     @mcp.tool(annotations=READ)
     def sudoku_stats(ctx: Context, weeks: int = 4) -> dict[str, Any]:
         """Sudoku statistics: all-time numbers by level and the last weeks (newest first) to compare —
-        games, times, mistakes, misses, stalls, techniques the player got stuck on. Games with hints are apart."""
+        games, times, mistakes, misses, stalls, techniques the player got stuck on. The top-level mistakes,
+        misses, stalls and techniques are of games WITHOUT hints; games with hints have their own numbers in `assisted`."""
         return call(ctx, "sudoku_stats", f"{weeks} weeks", lambda token: stats(token.user, weeks))
 
     TOOLS.update(sudoku_games=sudoku_games, sudoku_game=sudoku_game, sudoku_stats=sudoku_stats)

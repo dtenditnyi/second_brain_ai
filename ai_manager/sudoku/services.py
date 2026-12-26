@@ -3,8 +3,9 @@
 Light imports only (no views, no `reverse`): the scheduler and the MCP process use this module too.
 The solution of a grid is read here and nowhere else leaves this module while a game is unfinished.
 """
+import logging
 from collections import Counter
-from datetime import datetime, time
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -16,6 +17,8 @@ from .engine import solver
 from .engine.grid import Grid, cell_name
 from .game import Invalid, apply_event, new_state
 from .models import SudokuAnalysis, SudokuEvent, SudokuGame, SudokuPuzzle, SudokuSettings
+
+logger = logging.getLogger(__name__)
 
 FLAGS = ("highlight_errors", "check_board", "reveal_cell", "next_step", "auto_notes", "auto_remove_notes")
 HINT_KINDS = ("check_board", "reveal_cell", "next_step", "auto_notes")           # the «Подсказки» menu
@@ -328,13 +331,22 @@ def ensure_analysis(game):
         "version": analysis.VERSION, "metrics": result["metrics"], "findings": result["findings"]})[0]
 
 
+def analysis_or_none(game):
+    """`ensure_analysis` for lists and totals: one game it cannot analyse is logged and skipped, the rest go on."""
+    try:
+        return ensure_analysis(game)
+    except Exception:
+        logger.exception("sudoku: analysis of game %s failed", game.pk)
+        return None
+
+
 def ensure_analyses(user=None, limit=50):
     """Analyse finished games that still wait for it (newest first). Called by the pages that show it and by the tick."""
     games = SudokuGame.objects.exclude(status__in=SudokuGame.UNFINISHED).exclude(analysis__version=analysis.VERSION)
     if user is not None:
         games = games.filter(user=user)
     for game in games.select_related("puzzle").order_by("-finished_at")[:limit]:
-        ensure_analysis(game)
+        analysis_or_none(game)
 
 
 def frames(game):
@@ -389,6 +401,7 @@ def export_game(game):
 
 def finished_between(user, first_day, last_day):
     """Finished games of the user whose local (SUDOKU_TZ) day of finishing is within the two dates, oldest first."""
+    first_day, last_day = max(first_day, date(2000, 1, 1)), min(last_day, date(2100, 1, 1))   # year 1 or 9999 overflow in UTC
     start = datetime.combine(first_day, time.min, zone())
     end = datetime.combine(last_day, time.max, zone())
     return (SudokuGame.objects.filter(user=user, finished_at__range=(start, end))

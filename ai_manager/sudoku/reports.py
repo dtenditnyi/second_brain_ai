@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from core.models import UserSettings
 from core.notes_service import md_path
+from core.paths import get_user_paths
 from core.tasks_md import validate_tags
 from core.vault_writer import vault_apply
 
@@ -22,9 +23,9 @@ from .models import SudokuAnalysis, SudokuGame, SudokuWeeklyReport
 
 HEADING = "## 🤖 Разбор Claude"
 MOC = "🔗 [[Игры (MOC)]]"
-PLACEHOLDER = "_Разбора пока нет._"
 RETRY_AFTER = timedelta(minutes=15)
 COUNTED = ("errors", "slips", "misses", "stalls", "note_errors", "unexplained")
+QUALITY = (*COUNTED, "no_error_games")       # kept per group: games without hints / games with hints
 _failed = {}                         # user id → when the vault last refused: no retry every minute
 
 
@@ -73,21 +74,24 @@ def _times(seconds):
 
 
 def summarize(games, compute=True):
-    """Numbers of a set of finished games. Games without hints and games with hints are counted apart.
+    """Numbers of a set of finished games. Games without hints and games with hints are counted apart:
+    the mistakes, misses, stalls and techniques at the top level are of the games WITHOUT hints; the games
+    with hints have their own counts in `assisted`.
 
     `compute=False` (MCP: read only) takes the analyses that exist; games still waiting for one are counted
     in `not_analysed` and add nothing to the mistakes, misses and techniques.
     """
-    out = {"games": 0, "completed": 0, "abandoned": 0, **dict.fromkeys(COUNTED, 0), "no_error_games": 0}
+    out = {"games": 0, "completed": 0, "abandoned": 0}
     if not compute:
         out["not_analysed"] = 0
-    groups = {name: {"games": 0, "completed": 0, "times": [], "levels": {}} for name in ("clean", "assisted")}
+    groups = {name: {"games": 0, "completed": 0, "times": [], "levels": {}, **dict.fromkeys(QUALITY, 0)}
+              for name in ("clean", "assisted")}
     hints, techniques, stuck, misses, rows = Counter(), Counter(), Counter(), [], []
     for game in games:
-        row = services.ensure_analysis(game) if compute else SudokuAnalysis.objects.filter(
+        row = services.analysis_or_none(game) if compute else SudokuAnalysis.objects.filter(
             game=game, version=services.analysis.VERSION).first()
         if row is None:
-            out["not_analysed"] += 1
+            out["not_analysed"] = out.get("not_analysed", 0) + 1     # waiting (MCP) or the analysis failed on this game
         metrics = row.metrics if row else {**dict.fromkeys(COUNTED, 0), "hints": {}, "techniques": {}, "stuck_techniques": {}}
         findings = row.findings if row else []
         done, level, seconds = game.status == "completed", game.puzzle.level, game.active_ms // 1000
@@ -101,20 +105,23 @@ def summarize(games, compute=True):
             if done:
                 bucket["times"].append(seconds)
         for key in COUNTED:
-            out[key] += metrics[key]
-        out["no_error_games"] += bool(done and row and not metrics["errors"])
+            group[key] += metrics[key]
+        group["no_error_games"] += bool(done and row and not metrics["errors"])
         hints.update(metrics["hints"])
-        techniques.update(metrics["techniques"])
-        stuck.update(metrics["stuck_techniques"])
-        misses += [{"game": game.pk, **{key: f.get(key) for key in ("cell", "digit", "technique", "waited_s", "position")}}
-                   for f in findings if f["type"] == "miss"]
+        if not game.assisted:
+            techniques.update(metrics["techniques"])
+            stuck.update(metrics["stuck_techniques"])
+            misses += [{"game": game.pk, **{key: f.get(key) for key in ("cell", "digit", "technique", "waited_s", "position")}}
+                       for f in findings if f["type"] == "miss"]
         stall = max((f["waited_s"] for f in findings if f["type"] == "stall"), default=0)
         rows.append({"game": game.pk, "level": level, "seconds": seconds, "errors": metrics["errors"], "stall": stall,
                      "clean_win": done and not game.assisted})
     for name, group in groups.items():
         out[name] = {"games": group["games"], "completed": group["completed"], **_times(group["times"]),
+                     **{key: group[key] for key in QUALITY},
                      "by_level": {level: {"games": g["games"], "completed": g["completed"], **_times(g["times"])}
                                   for level in LEVELS if (g := group["levels"].get(level))}}
+    out.update({key: groups["clean"][key] for key in QUALITY})
     out.update(hints=dict(hints), techniques=dict(techniques.most_common()), stuck_techniques=dict(stuck.most_common()),
                top_misses=sorted(misses, key=lambda m: -m["waited_s"])[:5], interesting=_interesting(rows))
     return out
@@ -185,14 +192,17 @@ def render_report(monday, m, previous, average4):
                      if before and clean["avg_s"] else "- Сравнение с прошлой неделей: сравнивать не с чем.")
         lines.append(f"- Среднее за 4 недели до этой: {clock(average4)}" if average4
                      else "- Среднее за 4 недели до этой: данных нет.")
-    lines += ["", "## 3. Ошибки и пропуски",
+    lines += ["", "## 3. Ошибки и пропуски", "По партиям без подсказок.",
               f"- Ошибок: {m['errors']} · промахов пальцем: {m['slips']} · ошибок в заметках: {m['note_errors']}",
               f"- Пропусков: {m['misses']} · затупов: {m['stalls']} · ходов без обоснования: {m['unexplained']}",
-              f"- Партий без ошибок: {m['no_error_games']} из {m['completed']} решённых"]
+              f"- Партий без ошибок: {m['no_error_games']} из {clean['completed']} решённых"]
+    if assisted["games"]:
+        lines.append(f"- С подсказками (отдельно): ошибок {assisted['errors']} · пропусков {assisted['misses']} · "
+                     f"затупов {assisted['stalls']} · партий без ошибок {assisted['no_error_games']} из {assisted['completed']} решённых")
     if m["hints"]:
         names = {**services.analysis.HINT_NAMES, "highlight_errors": "Подсветка ошибок"}
         lines.append("- Подсказки: " + ", ".join(f"{names.get(kind, kind)} ×{count}" for kind, count in m["hints"].items()))
-    lines += ["", "## 4. Техники", "Техники названы предположительно: это самое простое объяснение хода.",
+    lines += ["", "## 4. Техники", "По партиям без подсказок. Техники названы предположительно: это самое простое объяснение хода.",
               f"- Применял: {_counted(m['techniques'])}", f"- Застревал на: {_counted(m['stuck_techniques'])}",
               "", "## 5. Главные пропуски"]
     lines += [f"- {miss['cell']} = {miss['digit']} — {technique_name(miss['technique'])} (предположительно), "
@@ -224,8 +234,8 @@ def write_weekly_report(user, monday, metrics=None):
         path = md_path(root, rel)
         old = path.read_text(encoding="utf-8") if path.exists() else ""
         tail = old.split(HEADING, 1)[1] if HEADING in old else ""
-        tail = "\n".join(line for line in tail.splitlines() if line.strip() not in (MOC, PLACEHOLDER)).strip()
-        text = f"{body}{HEADING}\n\n{tail or PLACEHOLDER}\n\n{MOC}\n"        # the link is always the last line
+        tail = "\n".join(line for line in tail.splitlines() if line.strip() != MOC).strip()
+        text = f"{body}{HEADING}\n\n{tail + chr(10) * 2 if tail else ''}{MOC}\n"     # the link is always the last line
         if text == old:
             return [], rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -246,6 +256,12 @@ def due_weeks(now):
     return [this - timedelta(days=7)] + ([this] if now >= evening else [])
 
 
+def _link_is_last(user, monday):
+    """False when text stands after the link in the local clone: Claude added its review with append_to_note."""
+    path = md_path(get_user_paths(user)["notes_dir"], note_path(monday))      # a read of the clone: no lock, no pull
+    return not path.exists() or path.read_text(encoding="utf-8").rstrip().endswith(MOC)
+
+
 def run_reports(complain=print):
     """Write the notes that are due and differ from what was written before. → how many were written."""
     now, written = _now(), 0
@@ -257,7 +273,8 @@ def run_reports(complain=print):
             for monday in due_weeks(now):
                 metrics = week_metrics(user, monday)
                 row = SudokuWeeklyReport.objects.filter(user=user, week_start=monday).first()
-                if metrics["games"] and not (row and row.metrics == metrics):      # the vault is touched only for news
+                # the vault is touched only for news: new numbers, or a review to move above the link
+                if metrics["games"] and not (row and row.metrics == metrics and _link_is_last(user, monday)):
                     write_weekly_report(user, monday, metrics)
                     written += 1
         except Exception as error:                             # one user's vault never stops the others

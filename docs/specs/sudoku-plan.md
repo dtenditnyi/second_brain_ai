@@ -450,7 +450,7 @@
 | С6-4 | Выгрузка партии и диапазона дат в JSON | `test_sudoku_replay.py::test_export_game_and_date_range`, `::test_export_excludes_unfinished` |
 | С7-1 | Пропуски, затупы, ошибки, ошибки в заметках, промахи, техники, необъяснённые, темп, подсказки | `test_sudoku_analysis.py` (по тесту на каждую строку таблицы раздела 7) |
 | С7-2 | Пороги в настройках | `test_sudoku_analysis.py::test_thresholds_come_from_settings` |
-| С7-4 | Техника названа «предположительно»; анализ пересчитывается при новой версии | `test_sudoku_analysis.py::test_technique_wording_is_tentative`, `::test_analysis_recomputed_on_new_version`, `::test_fast_clean_game_has_no_misses` |
+| С7-4 | Техника названа «предположительно»; анализ пересчитывается при новой версии | `test_sudoku_analysis.py::test_technique_wording_is_tentative`, `::test_fast_clean_game_has_no_misses`; `test_sudoku_replay.py::test_analysis_recomputed_on_new_version` |
 | С7-3 | Страница партии только после окончания | `test_sudoku_replay.py::test_replay_forbidden_until_finished` |
 | С7-5 | Повтор: ползунок по времени, шаги, отметки ошибок и пропусков | e2e `test_replay_slider_and_markers`; `test_sudoku_replay.py::test_replay_frames_match_events` |
 | С8-1 | Воскресенье 20:00 по Бухаресту, неделя пн–вс | `test_sudoku_tick.py::test_report_due_only_after_sunday_20_bucharest`, `::test_missed_sunday_report_is_created_later`, `::test_tick_does_not_touch_vault_when_unchanged`, `::test_one_users_failure_does_not_stop_others`; `test_sudoku_report.py::test_week_is_monday_to_sunday_in_bucharest`, `::test_week_label_uses_iso_year`, `::test_game_belongs_to_week_of_finish` |

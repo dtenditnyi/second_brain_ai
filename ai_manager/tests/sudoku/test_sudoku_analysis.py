@@ -122,6 +122,34 @@ def test_stall_lists_what_was_available():
     assert of(Play().rest(dt=44).run(), "stall") == [] and len(of(Play().rest(dt=46).run(), "stall")) == 58
 
 
+def test_pause_does_not_cut_a_stall_in_two():
+    """The game clock stands still in a pause: 40 s of thinking before it and 40 s after are one silence of 80 s."""
+    play = Play().add("pause", dt=40).add("resume", dt=0)
+    result = play.put(*ORDER[0], dt=40).rest().run()
+    stalls = of(result, "stall")
+    assert [(s["t_ms"], s["waited_s"]) for s in stalls] == [(0, 80)] and result["metrics"]["longest_gap_s"] == 80
+    play = Play().add("pause", dt=50).add("resume", dt=0)       # already long before the pause: still one stall
+    assert [(s["t_ms"], s["waited_s"]) for s in of(play.put(*ORDER[0], dt=40).rest().run(), "stall")] == [(0, 90)]
+
+
+def test_wrong_digit_brought_back_by_redo_is_an_error():
+    a = cell("с1к2")
+    play = Play().put(a, 9).add("undo", dt=1).add("redo", dt=1).add("note_add", EMPTY[5], 3, dt=20).add("erase", a, dt=10)
+    result = play.rest().run()
+    errors = of(result, "error")
+    assert [(e["cell"], e["digit"], e["fixed_after_s"]) for e in errors] == [("с1к2", 9, 30)]
+    assert result["metrics"]["errors"] == 1
+
+
+def test_erase_that_wipes_the_right_note_is_a_note_error():
+    a = EMPTY[0]
+    right, other = int(REF_SOLUTION[a]), wrong_digit(a)
+    result = Play().add("note_add", a, right).add("note_add", a, other).add("erase", a).rest().run()
+    assert [(f["cell"], f["digit"]) for f in of(result, "note_error")] == [("с1к2", right)]
+    result = Play().add("note_add", a, other).add("erase", a).rest().run()      # only a wrong note is wiped: fine
+    assert of(result, "note_error") == []
+
+
 def test_stall_without_simple_moves_names_the_solver_step():
     play = Play()
     for i, ch in enumerate(REF_STUCK):                         # everything the simpler techniques give

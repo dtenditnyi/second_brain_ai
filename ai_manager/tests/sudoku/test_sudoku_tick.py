@@ -111,6 +111,34 @@ def test_tick_does_not_touch_vault_when_unchanged(player, vault, monkeypatch):
     assert calls == ["player", "player"]
 
 
+def test_tick_puts_the_link_back_under_claudes_text(player, vault, monkeypatch, tmp_path):
+    from core import notes_service
+    from tests.vault_helpers import remote_file
+    finished_game(player, at(22))
+    tick(monkeypatch, at(27, 20, 0))
+    first = remote_file(vault, NOTE, tmp_path)
+    assert first.rstrip().endswith("## 🤖 Разбор Claude\n\n🔗 [[Игры (MOC)]]")       # the section is empty until Claude writes
+    notes_service.append_to_note(player, NOTE, "Меньше пропусков, чем неделю назад.")   # what Claude does over MCP
+    tick(monkeypatch, at(27, 20, 1))                            # the numbers are the same, the order is not
+    text = remote_file(vault, NOTE, tmp_path)
+    assert text.rstrip().endswith("Меньше пропусков, чем неделю назад.\n\n🔗 [[Игры (MOC)]]")
+    assert text.count("🔗 [[Игры (MOC)]]") == 1 and text.split("## 🤖 Разбор Claude")[0] == first.split("## 🤖 Разбор Claude")[0]
+    commits = len(remote_log(vault))
+    tick(monkeypatch, at(27, 20, 2))
+    assert len(remote_log(vault)) == commits and remote_file(vault, NOTE, tmp_path) == text
+
+
+def test_failing_analysis_does_not_stop_the_reports(player, vault, monkeypatch):
+    from sudoku import services
+    finished_game(player, at(22))
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(services.analysis, "analyze", crash)
+    tick(monkeypatch, at(27, 20, 0))                            # the round goes on and the note is written
+    assert NOTE in remote_files(vault) and SudokuWeeklyReport.objects.get().metrics["not_analysed"] == 1
+
+
 def test_tick_is_idempotent(player, vault, monkeypatch):
     for day in (22, 23, 24):
         finished_game(player, at(day))

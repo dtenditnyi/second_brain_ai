@@ -154,6 +154,22 @@ def test_assisted_games_reported_separately(player, vault, tmp_path):
     assert "10:00" in text.split("## 2. Время")[1].split("## 3.")[0] and "1:40" in text
 
 
+def test_hinted_games_do_not_mix_into_mistakes_and_misses(player, vault, tmp_path):
+    finished_game(player, at(21), seconds=600)
+    finished_game(player, at(22), seconds=800)
+    finished_game(player, at(23), seconds=900, assisted=True, wrong=3, slow=200)
+    metrics = reports.week_metrics(player, WEEK)
+    assert (metrics["errors"], metrics["misses"], metrics["stalls"], metrics["no_error_games"]) == (0, 0, 0, 2)
+    assert metrics["top_misses"] == [] and metrics["stuck_techniques"] == {}
+    assert metrics["assisted"]["errors"] == 3 and metrics["assisted"]["misses"] >= 1 and metrics["assisted"]["stalls"] >= 1
+    reports.write_weekly_report(player, WEEK)
+    text = note(vault, tmp_path)
+    part = text.split("## 3. Ошибки и пропуски")[1].split("## 4.")[0]
+    assert "Ошибок: 0" in part and "Партий без ошибок: 2 из 2" in part
+    assert f"С подсказками (отдельно): ошибок 3 · пропусков {metrics['assisted']['misses']}" in part
+    assert "Пропусков не найдено." in text.split("## 5. Главные пропуски")[1].split("## 6.")[0]
+
+
 # ---- С8-5: few games, no games, a second run -------------------------------------------------------------------
 
 def test_less_than_three_games(player, vault, tmp_path):

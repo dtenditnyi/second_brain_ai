@@ -58,6 +58,31 @@ def test_stats_by_level_time_chart_and_shares(auth, player):
     assert "Скачать JSON" in html and "/sudoku/api/export/?from=" in html
 
 
+def test_a_game_the_analysis_fails_on_does_not_take_the_pages_down(auth, player, monkeypatch):
+    finished_game(player, ago(2), "easy", seconds=300)
+    good = SudokuAnalysis.objects.count()
+    services.ensure_analyses(player)
+    broken = finished_game(player, ago(1), "easy", seconds=200)
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(services.analysis, "analyze", crash)
+    assert auth.get("/sudoku/").status_code == 200
+    html = page(auth)                                            # the other game is still counted
+    data = reports.stats(player)["all"]
+    assert data["games"] == 2 and data["not_analysed"] == 1 and data["clean"]["by_level"]["easy"]["best_s"] == 200
+    assert SudokuAnalysis.objects.count() == good + 1 and not SudokuAnalysis.objects.filter(game=broken).exists()
+    assert "Лёгкий" in html
+
+
+def test_export_and_mcp_survive_absurd_dates(auth, player):
+    finished_game(player, ago(1), "easy", seconds=300)
+    response = auth.get("/sudoku/api/export/?from=0001-01-01&to=9999-12-31")
+    assert response.status_code == 200 and len(response.json()["games"]) == 1
+    from sudoku import mcp_tools
+    assert mcp_tools.games(player, "0001-01-01", "9999-12-31")["count"] == 1
+
+
 def test_clean_and_assisted_are_separate(auth, player):
     finished_game(player, ago(2), "hard", seconds=600)
     finished_game(player, ago(1), "hard", seconds=100, assisted=True)
@@ -71,6 +96,25 @@ def test_clean_and_assisted_are_separate(auth, player):
     assert "10:00" in cells[1] and "1:40" not in "".join(cells[:4])     # the clean columns know nothing of the hinted game
     assert "1:40" in "".join(cells[4:]) and "с подсказками" in html.lower()
     assert row.count("<circle") == 1                             # the chart is of clean games only
+
+
+def test_mistakes_of_hinted_games_stay_out_of_clean_numbers(auth, player):
+    finished_game(player, ago(2), "hard", seconds=600)
+    finished_game(player, ago(1), "hard", seconds=900, assisted=True, wrong=3, slow=200)
+    data = reports.stats(player)["all"]
+    assert (data["errors"], data["misses"], data["stalls"], data["no_error_games"]) == (0, 0, 0, 1)
+    assert data["top_misses"] == [] and data["stuck_techniques"] == {} and data["techniques"]
+    hinted = data["assisted"]
+    assert hinted["errors"] == 3 and hinted["misses"] >= 1 and hinted["stalls"] >= 1 and hinted["no_error_games"] == 0
+    assert data["clean"]["errors"] == 0 and data["clean"]["no_error_games"] == 1
+    html = page(auth)
+    top = html.split('class="sdk-stats mb-6"')[1].split("</dl>")[0]
+    assert "100%" in top and ">0,0<" in top                      # one clean solved game: no mistake, no miss
+    quality = html.split('id="sdk-quality-title"')[1].split("</section>")[0]
+    assert "без подсказок" in quality and re.search(r"<dt>Ошибки</dt><dd>0</dd>", quality)
+    assert re.search(r"С подсказками \(отдельно\): ошибок 3\b", quality)
+    week = reports.stats(player)["weeks"]
+    assert sum(w["errors"] for w in week) == 0 and sum(w["assisted"]["errors"] for w in week) == 3
 
 
 def test_stats_has_no_scores_or_awards(auth, player):

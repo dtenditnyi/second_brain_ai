@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
@@ -55,7 +56,8 @@ def test_tools_over_real_http_client(server_url, raw, played):
                 await client.call_tool("sudoku_stats", {"weeks": 2}),
                 await client.call_tool("sudoku_game", {"game_id": 10 ** 6}))
 
-    tools, listed, one, unfinished, stats, missing = asyncio.run(_session(server_url, raw, scenario))
+    with ThreadPoolExecutor(1) as pool:                       # own thread: after a browser test the main one has a running loop
+        tools, listed, one, unfinished, stats, missing = pool.submit(asyncio.run, _session(server_url, raw, scenario)).result()
     assert set(NAMES) <= set(tools) and len(tools) == 13
     for name in NAMES:
         assert tools[name].annotations.read_only_hint is True and tools[name].description

@@ -167,8 +167,9 @@ def stats_page(request):
     first = reports.finished_games(request.user).first()
     named = lambda counter: [(technique_name(name), count) for name, count in list(counter.items())[:6]]   # noqa: E731
     return _page(request, "sudoku/stats.html", total=total, levels=levels, weeks=data["weeks"],
-                 no_error_share=round(100 * total["no_error_games"] / total["completed"]) if total["completed"] else None,
-                 misses_per_game=f"{total['misses'] / total['games']:.1f}".replace(".", ",") if total["games"] else None,
+                 # mistakes, misses and techniques: games without hints only (those with hints are shown apart)
+                 no_error_share=round(100 * total["no_error_games"] / total["clean"]["completed"]) if total["clean"]["completed"] else None,
+                 misses_per_game=f"{total['misses'] / total['clean']['games']:.1f}".replace(".", ",") if total["clean"]["games"] else "—",
                  stuck=named(total["stuck_techniques"]), used=named(total["techniques"]),
                  export_from=timezone.localdate(first.finished_at, services.zone()) if first else None,
                  export_to=timezone.localdate(timezone=services.zone()))

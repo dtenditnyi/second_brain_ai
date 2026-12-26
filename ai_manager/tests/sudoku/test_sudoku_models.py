@@ -2,7 +2,7 @@
 import pytest
 from django.db import IntegrityError, transaction
 
-from sudoku.models import SudokuEvent, SudokuGame, SudokuPuzzle, SudokuSettings
+from sudoku.models import SudokuAnalysis, SudokuEvent, SudokuGame, SudokuPuzzle, SudokuSettings, SudokuWeeklyReport
 from tests.sudoku.conftest import FLAGS, REF_GIVENS, REF_SOLUTION, make_puzzle, relabel
 
 pytestmark = pytest.mark.django_db
@@ -17,6 +17,8 @@ def test_tables_have_the_fields_of_section_6():
     assert {"user", "puzzle", "status", "started_at", "finished_at", "active_ms", "state", "settings", "assisted"} <= fields(SudokuGame)
     assert {"user", "hints_enabled", *FLAGS} <= fields(SudokuSettings)
     assert {"game", "seq", "t_ms", "type", "cell", "digit", "payload", "created_at"} <= fields(SudokuEvent)
+    assert {"game", "version", "metrics", "findings"} <= fields(SudokuAnalysis)
+    assert {"user", "week_start", "metrics", "note_path"} <= fields(SudokuWeeklyReport)
     assert {s for s, _ in SudokuGame._meta.get_field("status").choices} == {"active", "paused", "completed", "abandoned"}
 
 

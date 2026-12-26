@@ -12,7 +12,7 @@ from .engine import solver
 from .engine.grid import BOX, COL, PEERS, ROW, cell_name
 from .game import Invalid, apply_event, new_state
 
-VERSION = 1
+VERSION = 2
 HINT_NAMES = {"check_board": "Проверить поле", "reveal_cell": "Открыть клетку", "next_step": "Следующий шаг",
               "auto_notes": "Автозаметки"}
 
@@ -88,7 +88,8 @@ def analyze(givens, solution, events, thresholds):
     for number, event in enumerate(events):
         t, kind, payload = event["t_ms"], event["type"], event.get("payload") or {}
         cell, digit = event.get("cell"), event.get("digit")
-        gap = t - prev_t
+        idle = kind in ("pause", "resume")                     # the clock stands still: a pause does not cut a silence in two
+        gap = 0 if idle else t - prev_t
         longest_gap = max(longest_gap, gap)
         if gap > stall_ms:                                     # a stall: nothing at all for longer than stall_s
             options = [{"cell": cell_name(c), "digit": d, "technique": item["technique"]}
@@ -119,7 +120,7 @@ def analyze(givens, solution, events, thresholds):
         try:
             apply_event(givens, state, event)
         except Invalid:
-            prev_t = t
+            prev_t = prev_t if idle else t
             continue
         if kind == "hint":
             hints[payload.get("kind")] += 1
@@ -138,12 +139,16 @@ def analyze(givens, solution, events, thresholds):
             if payload.get("checked"):
                 hints["highlight_errors"] += 1
             first_digit = t if first_digit is None else first_digit
-        elif kind == "note_remove" and str(digit) == solution[cell] and notes_before[cell] != state["n"][cell]:
-            name = cell_name(cell)
-            findings.append({"type": "note_error", "t_ms": t, "cell": name, "digit": digit,
-                             "text": f"Из заметок {name} убрана верная цифра {digit}."})
+        elif kind in ("note_remove", "erase") and notes_before[cell] & ~state["n"][cell] & 1 << int(solution[cell]) - 1:
+            name, right = cell_name(cell), int(solution[cell])   # «Стереть» wipes the notes of an empty cell too
+            findings.append({"type": "note_error", "t_ms": t, "cell": name, "digit": right,
+                             "text": f"Из заметок {name} убрана верная цифра {right}."})
         for other in [c for c, record in placed.items() if state["v"][c] != str(record["digit"])]:
             close(other, t)                                    # the digit is gone: a slip, or the mistake is fixed
+        if kind in ("undo", "redo"):                           # a wrong digit that came back without a `place`
+            for back in (c for c in range(81) if state["v"][c] not in (before[c], "0", solution[c])):
+                placed[back] = {"t": t, "digit": int(state["v"][back]), "wrong": True, "position": pos,
+                                "conflict": _conflict(before, back, int(state["v"][back]))}
         if kind == "place" and state["v"] != before:
             wrong = str(digit) != solution[cell]
             placed[cell] = {"t": t, "digit": digit, "wrong": wrong, "position": pos,
@@ -172,7 +177,7 @@ def analyze(givens, solution, events, thresholds):
                 elif item.get("missed") and new_pos[key[0]] == str(key[1]):
                     miss(key, item, t, True)
             pos, available = new_pos, fresh
-        prev_t = t
+        prev_t = prev_t if idle else t
     for cell, record in placed.items():
         if record["wrong"]:
             error(cell, record, None)

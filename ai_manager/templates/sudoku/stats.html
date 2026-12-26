@@ -52,7 +52,8 @@
   </section>
 
   <section class="glass-card card p-4 mb-6" aria-labelledby="sdk-quality-title">
-    <h2 id="sdk-quality-title" class="text-lg font-semibold text-fg mb-3">Ошибки и пропуски</h2>
+    <h2 id="sdk-quality-title" class="text-lg font-semibold text-fg mb-1">Ошибки и пропуски</h2>
+    <p class="text-xs text-muted mb-3">По партиям без подсказок.</p>
     <dl class="sdk-stats">
       <div><dt>Ошибки</dt><dd>{{ total.errors }}</dd></div>
       <div><dt>Промахи пальцем</dt><dd>{{ total.slips }}</dd></div>
@@ -60,11 +61,12 @@
       <div><dt>Затупы</dt><dd>{{ total.stalls }}</dd></div>
       <div><dt>Ошибки в заметках</dt><dd>{{ total.note_errors }}</dd></div>
     </dl>
+    {% if total.assisted.games %}<p class="text-sm text-soft mt-3">С подсказками (отдельно): ошибок {{ total.assisted.errors }} · пропусков {{ total.assisted.misses }} · затупов {{ total.assisted.stalls }}</p>{% endif %}
   </section>
 
   <section class="glass-card card p-4 mb-6" aria-labelledby="sdk-tech-title">
     <h2 id="sdk-tech-title" class="text-lg font-semibold text-fg mb-1">Техники</h2>
-    <p class="text-xs text-muted mb-3">Названы предположительно: это самое простое объяснение хода, которое нашёл решатель.</p>
+    <p class="text-xs text-muted mb-3">По партиям без подсказок. Названы предположительно: это самое простое объяснение хода, которое нашёл решатель.</p>
     <h3 class="text-sm font-semibold text-fg mb-1">Где застревал</h3>
     {% if stuck %}<ul id="sdk-stuck" class="text-sm text-soft mb-3">{% for name, count in stuck %}<li>{{ name }} — {{ count }}</li>{% endfor %}</ul>{% else %}<p class="text-sm text-muted mb-3">Затупов не найдено.</p>{% endif %}
     <h3 class="text-sm font-semibold text-fg mb-1">Что применял чаще всего</h3>
@@ -74,6 +76,7 @@
   <section class="glass-card card p-4 overflow-x-auto" aria-labelledby="sdk-weeks-title">
     <h2 id="sdk-weeks-title" class="text-lg font-semibold text-fg mb-3">По неделям</h2>
     <table class="sdk-table">
+      <caption class="text-xs text-muted text-left mb-2">Ошибки, пропуски и затупы — по партиям без подсказок.</caption>
       <thead><tr><th>Неделя</th><th>Партий</th><th>Без подсказок: среднее</th><th>С подсказками: среднее</th><th>Ошибки</th><th>Пропуски</th><th>Затупы</th></tr></thead>
       <tbody>
         {% for week in weeks %}
